@@ -34,7 +34,7 @@
         <dependency>
             <groupId>io.papermc.paper</groupId>
             <artifactId>folia-api</artifactId>
-            <version>${paper.version}</version>
+            <version>${folia.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
