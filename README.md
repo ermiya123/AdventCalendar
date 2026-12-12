@@ -22,10 +22,19 @@ only Folia schedulers are used).
 
 ## Requirements
 
-- Folia 1.21.11 (or Paper 1.21.11)
-- Java 21
+- Folia 1.21.11+ (or Paper 1.21.11+)
+- Java 21+ to run the plugin
+- **JDK 25 to build** (the current Folia API is compiled for Java 25; the plugin
+  itself is compiled for Java 21 and runs on 1.21.11 servers)
 - Maven (to build)
 - Optional: PlaceholderAPI
+
+> The `1.21.11-R0.1-SNAPSHOT` Folia API snapshot was purged from repo.papermc.io,
+> so the build uses the current Folia API (`26.3.build.30-stable`). The plugin only
+> uses APIs that exist since 1.20.5/1.21.2, so it runs on 1.21.11 servers as well.
+> If the version ever stops resolving, check the latest `26.3.build.*-stable`
+> version at https://repo.papermc.io/repository/maven-public/io/papermc/paper/folia-api/
+> and update `folia.version` in `pom.xml`.
 
 ## Build
 

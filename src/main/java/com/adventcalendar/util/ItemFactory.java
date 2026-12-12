@@ -20,9 +20,12 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.profile.PlayerProfile;
-import org.bukkit.profile.PlayerProfileProperty;
 
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 
@@ -131,14 +134,50 @@ public class ItemFactory {
             }
         }
         if (value != null && !value.isBlank()) {
-            // Base64 texture value (non-blocking, resolved by the client).
+            // Base64 texture value or texture URL -> skin URL (non-blocking).
+            String skinUrl = resolveSkinUrl(value.trim());
+            if (skinUrl == null) {
+                plugin.getLogger().warning("Could not resolve a skin URL from head texture value '" + value.trim() + "'.");
+                return;
+            }
             PlayerProfile profile = Bukkit.createPlayerProfile(UUID.randomUUID(), "AdventHead");
-            profile.getProperties().addProperty(new PlayerProfileProperty("textures", value.trim()));
+            try {
+                profile.getTextures().setSkin(new URL(skinUrl));
+            } catch (MalformedURLException e) {
+                plugin.getLogger().warning("Invalid skin URL '" + skinUrl + "'.");
+                return;
+            }
             meta.setOwnerProfile(profile);
         } else if (owner != null && !owner.isBlank()) {
             // Minecraft account name (e.g. MHF_Present1), resolved async by the server.
             PlayerProfile profile = Bukkit.createPlayerProfile(owner.trim());
             meta.setOwnerProfile(profile);
+        }
+    }
+
+    /**
+     * Accepts either a textures.minecraft.net URL or a base64 texture value
+     * and returns the skin URL.
+     */
+    private String resolveSkinUrl(String value) {
+        if (value.startsWith("http://") || value.startsWith("https://")) {
+            return value;
+        }
+        try {
+            String json = new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
+            int urlKey = json.indexOf("\"url\"");
+            if (urlKey < 0) {
+                return null;
+            }
+            int colon = json.indexOf(':', urlKey);
+            int firstQuote = json.indexOf('"', colon);
+            int secondQuote = json.indexOf('"', firstQuote + 1);
+            if (firstQuote < 0 || secondQuote < 0) {
+                return null;
+            }
+            return json.substring(firstQuote + 1, secondQuote);
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 

@@ -12,7 +12,10 @@
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>21</maven.compiler.release>
-        <paper.version>1.21.11-R0.1-SNAPSHOT</paper.version>
+        <!-- Folia API 26.3 (current). The 1.21.11 snapshot was purged from repo.papermc.io.
+             Building requires JDK 25 (the API is compiled for Java 25), but the plugin
+             itself targets Java 21 and runs on 1.21.11+ servers. -->
+        <folia.version>26.3.build.30-stable</folia.version>
         <placeholderapi.version>2.11.6</placeholderapi.version>
     </properties>
 
