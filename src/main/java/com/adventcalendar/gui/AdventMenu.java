@@ -94,7 +94,7 @@ public class AdventMenu implements Listener {
         }
         Player player = event.getPlayer();
         // Folia: run on the player's own region thread.
-        player.getScheduler().run(plugin, () -> open(player), null);
+        player.getScheduler().run(plugin, task -> open(player), null);
     }
 
     private void refresh(Player player, Inventory inventory) {

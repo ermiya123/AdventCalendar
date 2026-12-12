@@ -211,7 +211,7 @@ public class ItemFactory {
             EquipmentSlotGroup slot = parts.length >= 4 ? parseSlot(parts[3].trim()) : EquipmentSlotGroup.HAND;
             String keyName = (keyPrefix + "_" + index).toLowerCase().replaceAll("[^a-z0-9._-]", "_");
             NamespacedKey key = new NamespacedKey(plugin, keyName);
-            meta.addAttributeModifier(attribute, new AttributeModifier(key, amount, operation), slot);
+            meta.addAttributeModifier(attribute, new AttributeModifier(key, amount, operation, slot));
             index++;
         }
     }
@@ -248,11 +248,11 @@ public class ItemFactory {
     }
 
     private EquipmentSlotGroup parseSlot(String name) {
-        try {
-            return EquipmentSlotGroup.valueOf(name.trim().toUpperCase());
-        } catch (IllegalArgumentException e) {
+        EquipmentSlotGroup slot = EquipmentSlotGroup.getByName(name.trim().toLowerCase());
+        if (slot == null) {
             plugin.getLogger().warning("Unknown equipment slot '" + name + "', using HAND.");
             return EquipmentSlotGroup.HAND;
         }
+        return slot;
     }
 }
