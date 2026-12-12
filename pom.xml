@@ -32,7 +32,7 @@
 
     <dependencies>
         <dependency>
-            <groupId>io.papermc.paper</groupId>
+            <groupId>dev.folia</groupId>
             <artifactId>folia-api</artifactId>
             <version>${folia.version}</version>
             <scope>provided</scope>
