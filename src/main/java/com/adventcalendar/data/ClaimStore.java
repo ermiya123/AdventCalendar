@@ -80,18 +80,13 @@ public class ClaimStore {
         }
     }
 
-    /**
-     * Activates the calendar season for this year. Old-format claim files without
-     * a season year are retained for backwards compatibility; later seasons start fresh.
-     */
+    /** Activates the calendar season for this year; a new season starts with fresh claims. */
     public synchronized void activateSeason(int year) {
         if (year < 1 || seasonYear == year) {
             return;
         }
-        if (seasonYear != 0) {
-            claims.clear();
-            lastClaims.clear();
-        }
+        claims.clear();
+        lastClaims.clear();
         seasonYear = year;
         save();
     }

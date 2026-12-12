@@ -2,9 +2,12 @@ package com.adventcalendar.manager;
 
 import com.adventcalendar.AdventCalendarPlugin;
 import com.adventcalendar.data.ClaimStore;
+import com.adventcalendar.integration.SlimefunSupport;
+import com.adventcalendar.integration.VaultEconomy;
 import com.adventcalendar.model.DoorState;
 import com.adventcalendar.model.ItemDef;
 import com.adventcalendar.model.Reward;
+import com.adventcalendar.model.SlimefunItemDef;
 import com.adventcalendar.model.TextureDef;
 import com.adventcalendar.util.ItemFactory;
 import com.adventcalendar.util.TextUtil;
@@ -19,6 +22,10 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.MonthDay;
@@ -28,6 +35,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -40,12 +48,16 @@ public class AdventManager {
         CLAIMED,
         ALREADY_CLAIMED,
         NOT_REACHED,
-        NOT_STARTED
+        NOT_STARTED,
+        NOT_CONFIGURED,
+        INTEGRATION_UNAVAILABLE
     }
 
     private final AdventCalendarPlugin plugin;
     private final ClaimStore claims;
     private final ItemFactory itemFactory;
+    private final SlimefunSupport slimefunSupport = new SlimefunSupport();
+    private final VaultEconomy vaultEconomy = new VaultEconomy();
     private final boolean papiEnabled;
 
     private String calendarName = "Advent Calendar";
@@ -57,7 +69,13 @@ public class AdventManager {
     private Material fillerMaterial = Material.BLACK_STAINED_GLASS_PANE;
     private boolean autoOpenOnJoin = false;
     private ItemDef infoItem;
+    private String moneyLoreFormat = "&#FFD700Money reward: &#55FF55%money%";
+    private String moneyPrefix = "$";
+    private String moneySuffix = "";
+    private String moneyDecimalFormat = "0.##";
+    private boolean compactMoney = true;
 
+    private final Map<String, String> moneySuffixes = new HashMap<>();
     private final Map<String, Sound> sounds = new HashMap<>();
     private final Map<String, String> messages = new HashMap<>();
     private final Map<String, TextureDef> textures = new HashMap<>();
@@ -85,6 +103,7 @@ public class AdventManager {
         fillerMaterial = parseMaterial(cfg.getString("settings.filler-material", "BLACK_STAINED_GLASS_PANE"),
                 Material.BLACK_STAINED_GLASS_PANE);
         autoOpenOnJoin = cfg.getBoolean("settings.auto-open-on-join", false);
+        loadMoneySettings(cfg);
 
         sounds.clear();
         ConfigurationSection soundSection = cfg.getConfigurationSection("settings.sounds");
@@ -106,6 +125,11 @@ public class AdventManager {
         }
         messages.putIfAbsent("already-claimed-today",
                 "&#FF5555 You already claimed a reward today. Come back tomorrow!");
+        messages.putIfAbsent("not-configured", "&#AAAAAA This calendar day does not have a reward configured yet.");
+        messages.putIfAbsent("slimefun-unavailable", "&#FF5555 Slimefun is not available; this reward cannot be claimed.");
+        messages.putIfAbsent("slimefun-item-not-found", "&#FF5555 Slimefun item '%id%' was not found.");
+        messages.putIfAbsent("economy-unavailable", "&#FF5555 No Vault economy provider is available.");
+        messages.putIfAbsent("economy-deposit-failed", "&#FF5555 The money reward could not be deposited.");
 
         textures.clear();
         ConfigurationSection textureSection = cfg.getConfigurationSection("textures");
@@ -124,7 +148,7 @@ public class AdventManager {
 
         for (int day = 1; day <= 24; day++) {
             ConfigurationSection section = cfg.getConfigurationSection("rewards." + day);
-            rewards[day] = section != null ? parseReward(day, section) : defaultReward(day);
+            rewards[day] = section != null ? parseReward(day, section) : null;
         }
     }
 
@@ -134,9 +158,8 @@ public class AdventManager {
         for (Map<?, ?> map : sec.getMapList("items")) {
             items.add(parseItemDefMap(map, material));
         }
-        if (items.isEmpty()) {
-            items.add(new ItemDef(material, 1, "", List.of(), false, "", "", List.of()));
-        }
+
+        List<SlimefunItemDef> slimefunItems = parseSlimefunItems(sec);
         return new Reward(
                 day,
                 sec.getString("display-name", "&#FFD700 Day " + day),
@@ -156,26 +179,62 @@ public class AdventManager {
                 sec.getString("claimed-head-texture", ""),
                 sec.getString("message", ""),
                 sec.getStringList("commands"),
-                items
+                items,
+                slimefunItems,
+                parseMoney(sec.get("money"))
         );
     }
 
-    private Reward defaultReward(int day) {
-        ItemDef item = new ItemDef(Material.CHEST, 1, "", List.of(), false, "", "", List.of());
-        return new Reward(
-                day,
-                "&#FFD700 Day " + day,
-                List.of("&#FFAA00 Click to claim!"),
-                Material.CHEST,
-                "", "", false, List.of(),
-                "&#FF5555 Day " + day,
-                List.of("&#AAAAAA Unlocks on: &#FFAA00%unlock_date%"),
-                "", "",
-                "&#55FF55 Day " + day,
-                List.of("&#AAAAAA Already claimed."),
-                "", "",
-                "", List.of(), List.of(item)
-        );
+    private List<SlimefunItemDef> parseSlimefunItems(ConfigurationSection rewardSection) {
+        List<SlimefunItemDef> result = new ArrayList<>();
+        Object configured = rewardSection.get("slimefun-items");
+        if (configured instanceof List<?> list) {
+            for (Object entry : list) {
+                if (entry instanceof Map<?, ?> map) {
+                    Object rawId = map.containsKey("id") ? map.get("id") : map.get("item-id");
+                    if (rawId == null || String.valueOf(rawId).isBlank()) {
+                        continue;
+                    }
+                    result.add(new SlimefunItemDef(String.valueOf(rawId).trim(),
+                            Math.max(1, toInt(map.get("amount"), 1))));
+                } else if (entry != null) {
+                    String[] parts = String.valueOf(entry).trim().split(":", 2);
+                    if (!parts[0].isBlank()) {
+                        int amount = parts.length == 2 ? toInt(parts[1], 1) : 1;
+                        result.add(new SlimefunItemDef(parts[0].trim(), Math.max(1, amount)));
+                    }
+                }
+            }
+        } else if (configured instanceof ConfigurationSection section) {
+            for (String id : section.getKeys(false)) {
+                result.add(new SlimefunItemDef(id, Math.max(1, section.getInt(id, 1))));
+            }
+        } else if (configured instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (entry.getKey() != null && !String.valueOf(entry.getKey()).isBlank()) {
+                    result.add(new SlimefunItemDef(String.valueOf(entry.getKey()).trim(),
+                            Math.max(1, toInt(entry.getValue(), 1))));
+                }
+            }
+        }
+        return result;
+    }
+
+    private BigDecimal parseMoney(Object raw) {
+        if (raw == null) {
+            return BigDecimal.ZERO;
+        }
+        try {
+            BigDecimal amount = new BigDecimal(String.valueOf(raw).trim());
+            if (amount.signum() < 0) {
+                plugin.getLogger().warning("Reward money cannot be negative; treating it as zero.");
+                return BigDecimal.ZERO;
+            }
+            return amount;
+        } catch (NumberFormatException e) {
+            plugin.getLogger().warning("Invalid reward money amount '" + raw + "'; treating it as zero.");
+            return BigDecimal.ZERO;
+        }
     }
 
     private ItemDef parseItemDef(ConfigurationSection sec, Material defaultMaterial) {
@@ -228,6 +287,9 @@ public class AdventManager {
     }
 
     public DoorState stateOf(Player player, int day) {
+        if (day < 1 || day > 24 || rewards[day] == null) {
+            return DoorState.LOCKED;
+        }
         int current = currentDay();
         if (claims.hasClaimed(player.getUniqueId(), day)) {
             return DoorState.CLAIMED;
@@ -243,8 +305,29 @@ public class AdventManager {
         return claims.claimedOn(player.getUniqueId(), LocalDate.now(zone));
     }
 
+    public int configuredRewardCount() {
+        int count = 0;
+        for (int day = 1; day <= 24; day++) {
+            if (rewards[day] != null) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int claimedConfiguredCount(Player player) {
+        int count = 0;
+        for (int day = 1; day <= 24; day++) {
+            if (rewards[day] != null && claims.hasClaimed(player.getUniqueId(), day)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     public boolean isAllClaimed(Player player) {
-        return claims.count(player.getUniqueId()) >= 24;
+        int total = configuredRewardCount();
+        return total > 0 && claimedConfiguredCount(player) >= total;
     }
 
     // ------------------------------------------------------------------ claim
@@ -255,7 +338,8 @@ public class AdventManager {
         }
         Reward reward = rewards[day];
         if (reward == null) {
-            return ClaimResult.NOT_REACHED;
+            sendMessage(player, "not-configured", day);
+            return ClaimResult.NOT_CONFIGURED;
         }
         if (!isStarted()) {
             sendMessage(player, "not-started", day);
@@ -280,9 +364,14 @@ public class AdventManager {
             return ClaimResult.ALREADY_CLAIMED;
         }
 
-        // Persist the claim before dispatching commands, so re-entrant commands cannot double-claim.
+        List<ItemStack> rewardItems = prepareRewardItems(player, reward, day);
+        if (rewardItems == null || !depositMoney(player, reward, day)) {
+            return ClaimResult.INTEGRATION_UNAVAILABLE;
+        }
+
+        // Persist before running configured console commands to prevent re-entrant claims.
         claims.addClaim(player.getUniqueId(), day, today);
-        deliverReward(player, reward, day);
+        deliverPreparedReward(player, reward, day, rewardItems);
         sendRewardMessage(player, reward, day);
 
         if (isAllClaimed(player)) {
@@ -295,7 +384,6 @@ public class AdventManager {
     /**
      * Gives a configured reward for testing. This deliberately ignores unlock dates,
      * duplicate claims and the daily limit, and never records a claim in claims.yml.
-     * Reward item definitions and configured console commands are both executed.
      */
     public boolean testReward(Player player, int day) {
         if (day < 1 || day > 24) {
@@ -303,19 +391,67 @@ public class AdventManager {
         }
         Reward reward = rewards[day];
         if (reward == null) {
+            sendMessage(player, "not-configured", day);
             return false;
         }
-        deliverReward(player, reward, day);
+        List<ItemStack> rewardItems = prepareRewardItems(player, reward, day);
+        if (rewardItems == null || !depositMoney(player, reward, day)) {
+            return false;
+        }
+        deliverPreparedReward(player, reward, day, rewardItems);
         sendRewardMessage(player, reward, day);
         player.sendMessage(resolve(player,
                 "&#AAAAAA [Test] This reward was not recorded as a calendar claim.", day));
         return true;
     }
 
-    private void deliverReward(Player player, Reward reward, int day) {
-        // Give reward items (overflow drops at the player's feet).
+    /** Builds all item stacks before any claim is recorded or money is deposited. */
+    private List<ItemStack> prepareRewardItems(Player player, Reward reward, int day) {
+        List<ItemStack> result = new ArrayList<>();
         for (ItemDef def : reward.items()) {
-            ItemStack item = itemFactory.buildRewardItem(def, player, day);
+            result.add(itemFactory.buildRewardItem(def, player, day));
+        }
+
+        if (!reward.slimefunItems().isEmpty() && !slimefunSupport.isAvailable()) {
+            sendMessage(player, "slimefun-unavailable", day);
+            return null;
+        }
+        for (SlimefunItemDef def : reward.slimefunItems()) {
+            ItemStack item = slimefunSupport.createItem(def.id(), def.amount());
+            if (item == null) {
+                plugin.getLogger().warning("Slimefun reward item ID was not found or could not be loaded: " + def.id());
+                sendIntegrationMessage(player, "slimefun-item-not-found", day, def.id());
+                return null;
+            }
+            result.add(item);
+        }
+        return result;
+    }
+
+    private boolean depositMoney(Player player, Reward reward, int day) {
+        if (reward.money().signum() <= 0) {
+            return true;
+        }
+        if (!vaultEconomy.isAvailable()) {
+            sendMessage(player, "economy-unavailable", day);
+            return false;
+        }
+        if (!vaultEconomy.deposit(player, reward.money())) {
+            plugin.getLogger().warning("Could not deposit reward money for " + player.getName()
+                    + " on calendar day " + day + ".");
+            sendMessage(player, "economy-deposit-failed", day);
+            return false;
+        }
+        return true;
+    }
+
+    private void sendIntegrationMessage(Player player, String key, int day, String itemId) {
+        String message = getMessage(key).replace("%id%", itemId).replace("%slimefun_id%", itemId);
+        player.sendMessage(resolve(player, message, day));
+    }
+
+    private void deliverPreparedReward(Player player, Reward reward, int day, List<ItemStack> rewardItems) {
+        for (ItemStack item : rewardItems) {
             Map<Integer, ItemStack> leftover = player.getInventory().addItem(item);
             for (ItemStack rest : leftover.values()) {
                 player.getWorld().dropItemNaturally(player.getLocation(), rest);
@@ -345,7 +481,14 @@ public class AdventManager {
     // ------------------------------------------------------------------ items
 
     public ItemStack buildDoorItem(Player player, int day) {
+        if (day < 1 || day > 24 || rewards[day] == null) {
+            return itemFactory.buildUnconfiguredDoor(player, day);
+        }
         return itemFactory.buildDoorItem(player, rewards[day], stateOf(player, day));
+    }
+
+    public String getSlimefunDisplayName(String id) {
+        return slimefunSupport.displayName(id);
     }
 
     public ItemStack buildInfoItem(Player player) {
@@ -386,28 +529,35 @@ public class AdventManager {
         String result = text;
         int current = currentDay();
         boolean hasPlayer = player != null;
-        int claimed = hasPlayer ? claims.count(player.getUniqueId()) : 0;
+        int totalRewards = configuredRewardCount();
+        int claimed = hasPlayer ? claimedConfiguredCount(player) : 0;
+        int contextDay = day != null ? day : Math.max(1, Math.min(current, 24));
+        Reward contextReward = contextDay >= 1 && contextDay <= 24 ? rewards[contextDay] : null;
+        BigDecimal contextMoney = contextReward == null ? BigDecimal.ZERO : contextReward.money();
 
         int nextDay = -1;
         if (hasPlayer) {
             for (int d = 1; d <= 24; d++) {
-                if (!claims.hasClaimed(player.getUniqueId(), d)) {
+                if (rewards[d] != null && !claims.hasClaimed(player.getUniqueId(), d)) {
                     nextDay = d;
                     break;
                 }
             }
         }
         long daysUntilNext = nextDay > 0 ? Math.max(0, daysUntil(nextDay)) : 0;
-        int contextDay = day != null ? day : Math.max(1, Math.min(current, 24));
 
         result = result.replace("%advent_day%", String.valueOf(Math.max(0, Math.min(current, 24))));
         result = result.replace("%advent_days_remaining%",
                 String.valueOf(Math.max(0, ChronoUnit.DAYS.between(LocalDate.now(zone), unlockDate(24)))));
+        result = result.replace("%advent_reward_count%", String.valueOf(totalRewards));
         result = result.replace("%advent_claimed_count%", String.valueOf(claimed));
         result = result.replace("%advent_claimed%", String.valueOf(claimed));
-        result = result.replace("%advent_remaining%", String.valueOf(24 - claimed));
+        result = result.replace("%advent_remaining%", String.valueOf(Math.max(0, totalRewards - claimed)));
         result = result.replace("%advent_next_day%", nextDay > 0 ? String.valueOf(nextDay) : "-");
-        result = result.replace("%advent_finished%", String.valueOf(claimed >= 24));
+        result = result.replace("%advent_finished%", String.valueOf(hasPlayer && isAllClaimed(player)));
+        result = result.replace("%money_amount%", contextMoney.stripTrailingZeros().toPlainString());
+        result = result.replace("%money_raw%", contextMoney.stripTrailingZeros().toPlainString());
+        result = result.replace("%money%", formatMoney(contextMoney));
         result = result.replace("%advent_started%", String.valueOf(current >= 1));
         result = result.replace("%advent_calendar_name%", calendarName);
         result = result.replace("%start_date%", startDate.toString());
@@ -437,6 +587,44 @@ public class AdventManager {
         return messages.getOrDefault(key.toLowerCase(), "");
     }
 
+    /** Builds the configured automatic lore line for a positive money reward. */
+    public String getMoneyLoreLine(Player player, int day) {
+        Reward reward = day >= 1 && day <= 24 ? rewards[day] : null;
+        if (reward == null || reward.money().signum() <= 0 || moneyLoreFormat == null || moneyLoreFormat.isBlank()) {
+            return null;
+        }
+        return resolve(player, moneyLoreFormat, day);
+    }
+
+    private String formatMoney(BigDecimal amount) {
+        BigDecimal value = amount == null ? BigDecimal.ZERO : amount;
+        String compactSuffix = "";
+        if (compactMoney) {
+            BigDecimal absolute = value.abs();
+            if (absolute.compareTo(new BigDecimal("1000000000000")) >= 0) {
+                value = value.divide(new BigDecimal("1000000000000"), 12, RoundingMode.HALF_UP);
+                compactSuffix = moneySuffixes.getOrDefault("trillion", "T");
+            } else if (absolute.compareTo(new BigDecimal("1000000000")) >= 0) {
+                value = value.divide(new BigDecimal("1000000000"), 12, RoundingMode.HALF_UP);
+                compactSuffix = moneySuffixes.getOrDefault("billion", "B");
+            } else if (absolute.compareTo(new BigDecimal("1000000")) >= 0) {
+                value = value.divide(new BigDecimal("1000000"), 12, RoundingMode.HALF_UP);
+                compactSuffix = moneySuffixes.getOrDefault("million", "M");
+            } else if (absolute.compareTo(new BigDecimal("1000")) >= 0) {
+                value = value.divide(new BigDecimal("1000"), 12, RoundingMode.HALF_UP);
+                compactSuffix = moneySuffixes.getOrDefault("thousand", "K");
+            }
+        }
+
+        DecimalFormat decimalFormat = new DecimalFormat(moneyDecimalFormat,
+                DecimalFormatSymbols.getInstance(Locale.US));
+        decimalFormat.setRoundingMode(RoundingMode.HALF_UP);
+        if (!moneyDecimalFormat.contains(",")) {
+            decimalFormat.setGroupingUsed(false);
+        }
+        return moneyPrefix + decimalFormat.format(value) + compactSuffix + moneySuffix;
+    }
+
     public void playSound(Player player, String key) {
         Sound sound = sounds.get(key.toLowerCase());
         if (sound == null) {
@@ -446,6 +634,33 @@ public class AdventManager {
     }
 
     // ----------------------------------------------------------------- helpers
+
+    private void loadMoneySettings(FileConfiguration cfg) {
+        String defaultFormat = "&#FFD700Money reward: &#55FF55%money%";
+        moneyLoreFormat = cfg.getString("settings.money.lore-format", defaultFormat);
+        moneyPrefix = cfg.getString("settings.money.prefix", "$");
+        moneySuffix = cfg.getString("settings.money.suffix", "");
+        compactMoney = cfg.getBoolean("settings.money.compact", true);
+        moneyDecimalFormat = cfg.getString("settings.money.decimal-format", "0.##");
+        try {
+            new DecimalFormat(moneyDecimalFormat, DecimalFormatSymbols.getInstance(Locale.US));
+        } catch (IllegalArgumentException e) {
+            plugin.getLogger().warning("Invalid settings.money.decimal-format; using 0.##.");
+            moneyDecimalFormat = "0.##";
+        }
+
+        moneySuffixes.clear();
+        moneySuffixes.put("thousand", "K");
+        moneySuffixes.put("million", "M");
+        moneySuffixes.put("billion", "B");
+        moneySuffixes.put("trillion", "T");
+        ConfigurationSection suffixSection = cfg.getConfigurationSection("settings.money.compact-suffixes");
+        if (suffixSection != null) {
+            for (String key : List.of("thousand", "million", "billion", "trillion")) {
+                moneySuffixes.put(key, suffixSection.getString(key, moneySuffixes.get(key)));
+            }
+        }
+    }
 
     /** Re-evaluates the annual calendar at New Year, even if the server stays running. */
     private void refreshSeason() {

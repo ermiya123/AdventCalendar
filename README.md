@@ -1,8 +1,8 @@
 # AdventCalendar
 
 A fully **config-driven Advent Calendar** plugin for **Folia 1.21.11** (Java 21).
-24 doors, each with its own reward, head textures, enchant glint, attributes,
-commands and messages — everything is editable in `config.yml`.
+24 configurable door slots. Each configured day can define its own reward, head
+textures, enchant glint, attributes, commands, money and messages in `config.yml`.
 
 PlugMan compatible: load/unload/reload with PlugMan without issues
 (`folia-supported: true`, data saved and menus closed on disable, no static leaks,
@@ -10,7 +10,10 @@ only Folia schedulers are used).
 
 ## Features
 
-- 24 configurable rewards (items, commands, per-day claim message)
+- 24 configurable reward slots with no pre-filled rewards in the packaged config
+- Vanilla items, Slimefun item IDs and amounts, console commands, and per-day messages
+- Optional Vault economy payouts; Slimefun item names and money amounts appear automatically in door lore
+- Configurable compact money display (K/M/B/T), decimal pattern, prefix, suffix, and lore format
 - Calendar starts on December 1 each year; one reward unlocks per day
 - One normal reward claim per player per calendar day (using the configured timezone)
 - Door states: available / locked (day not reached) / already claimed / calendar finished
@@ -29,7 +32,7 @@ only Folia schedulers are used).
 - **JDK 25 to build** (the current Folia API is compiled for Java 25; the plugin
   itself is compiled for Java 21 and runs on 1.21.11 servers)
 - Maven (to build)
-- Optional: PlaceholderAPI
+- Optional integrations: PlaceholderAPI, Slimefun (for Slimefun reward items), and Vault plus an economy provider (for money rewards)
 
 > The `1.21.11-R0.1-SNAPSHOT` Folia API snapshot was purged from repo.papermc.io,
 > so the build uses the current Folia API (`26.3.build.30-stable`). The plugin only
@@ -53,6 +56,12 @@ The jar is created at `target/AdventCalendar-1.0.0.jar`.
    (December 1, repeated annually) and `settings.timezone` controls the daily reset.
    Configure rewards under `rewards."1"` … `rewards."24"`.
 3. Run `/advent reload`.
+
+The bundled `config.yml` intentionally has `rewards: {}`; no example or default
+reward is claimed automatically. Add only the day sections you want to use. On an
+existing server, `saveDefaultConfig()` preserves its old file: back it up, replace
+its old `rewards:` block with `rewards: {}`, then run `/advent reload`. Install
+Slimefun for `slimefun-items`; install Vault and an economy plugin for `money` payouts.
 
 ## PlugMan
 
@@ -97,6 +106,17 @@ settings:
   menu-size: 54                   # 27 or 54
   auto-open-on-join: false
   filler-material: "BLACK_STAINED_GLASS_PANE"
+  money:
+    lore-format: "&#FFD700Money reward: &#55FF55%money%"
+    prefix: "$"
+    suffix: ""
+    compact: true
+    decimal-format: "0.##"
+    compact-suffixes:
+      thousand: "K"
+      million: "M"
+      billion: "B"
+      trillion: "T"
   sounds:
     open: "BLOCK_CHEST_OPEN"
     claim: "ENTITY_PLAYER_LEVELUP"
@@ -109,7 +129,7 @@ settings:
     already-claimed-today: "&#FF5555 You already claimed a reward today. Come back tomorrow!"
     not-reached: "&#FFAA00 Day %day% unlocks on %unlock_date% (%days_until% day(s) left)."
     not-started: "&#FFAA00 The Advent Calendar starts on %start_date%."
-    finished: "&#FFD700 You claimed all 24 days. Merry Christmas!"
+    finished: "&#FFD700 You claimed all configured rewards. Merry Christmas!"
 ```
 
 ### Head textures
@@ -124,36 +144,34 @@ textures:
 Reference a texture with `head-texture-id: "gift"`, or paste a base64 value
 directly with `head-texture: "..."`. If both are empty, the door uses its `material`.
 
-### One reward (day 24 example)
+### Reward example (day 24)
+
+The packaged config has `rewards: {}`. Add only the days you want to configure.
+The `items`, `slimefun-items`, `money`, and `commands` sections are optional. The
+plugin automatically adds configured item names/counts and the money line to the
+door lore; Slimefun names are read from Slimefun itself, including its item colors.
 
 ```yaml
 rewards:
   "24":
-    display-name: "&#FFD700 Day 24"          # available door
+    display-name: "&#FFD700 Day 24"
     lore:
-      - "&#AAAAAA Reward:"
-      - "&#55FF55 1x Nether Star"
-      - "&#AAAAAA Claim this door to receive its reward."
-      - "&#FFAA00 Limit: 1 reward can be claimed per day."
-      - ""
-      - "&#FFAA00 Click to claim!"
-    material: "NETHER_STAR"                  # fallback if no head texture
+      - "&#AAAAAA A special final-day reward"
+    material: "NETHER_STAR"
     head-texture-id: "gift"
     enchant-glint: true
-    attributes: []                           # door attributes
-    locked-display-name: "&#FF5555 Day 24"   # locked door (day not reached)
+    attributes: []
+    locked-display-name: "&#FF5555 Day 24"
     locked-lore:
       - "&#AAAAAA Unlocks on: &#FFAA00%unlock_date%"
       - "&#AAAAAA Days left: &#FFAA00%days_until%"
     locked-head-texture-id: "locked"
-    claimed-display-name: "&#55FF55 Day 24"  # already claimed door
+    claimed-display-name: "&#55FF55 Day 24"
     claimed-lore:
       - "&#AAAAAA Already claimed."
     claimed-head-texture-id: "claimed"
-    message: "&#FFD700 You claimed the final reward!"   # per-day claim message (empty = global)
-    commands:                                             # run as console on claim
-      - "give %player% elytra 1"
-    items:                                                # given to the player
+    message: "&#FFD700 You claimed the final reward!"
+    items:
       - material: "NETHER_STAR"
         amount: 1
         display-name: "&#FFD700 Nether Star"
@@ -161,15 +179,27 @@ rewards:
         enchant-glint: false
         head-texture-id: ""
         attributes: []
-      - material: "NETHERITE_SWORD"
-        amount: 1
-        display-name: "&#FFD700 Netherite Sword"
-        lore: []
-        enchant-glint: true
-        head-texture-id: ""
-        attributes:
-          - "attack_damage:8.0:ADD_NUMBER:hand"
+    slimefun-items:
+      - id: "BASIC_CIRCUIT_BOARD"
+        amount: 2
+    money: 1250000
+    commands:
+      - "give %player% elytra 1"
 ```
+
+When available, claiming this example grants one Nether Star, two registered
+Slimefun circuit boards, `$1.25M`, and runs the configured command. Change IDs to
+the exact IDs registered by your Slimefun installation. For an unconfigured reward
+slot, no items, money, or commands are granted.
+
+### Money formatting
+
+- `settings.money.lore-format` is the automatic lore line. `%money%` is the formatted reward value; `%money_raw%` and `%money_amount%` are the raw decimal amount.
+- `settings.money.prefix` / `suffix` set currency marks in the displayed value; they do not change the amount deposited by Vault.
+- `compact: true` uses the configured `K`, `M`, `B`, and `T` suffixes. Set it to `false` to show the full amount.
+- `decimal-format` is a Java decimal pattern. For example `0.##` shows at most two decimal places; `0.000` always shows three.
+- Slimefun item names are looked up from Slimefun when the door is built, so translated display names and legacy/hex colors are retained in lore.
+- If a reward contains Slimefun items or money, the matching plugin/integration must be enabled to claim or test that reward. The failed claim is not recorded.
 
 ### Attributes
 
@@ -185,10 +215,13 @@ Format: `key:amount:operation:slot`
 |---|---|
 | `%advent_day%` | Current advent day (0–24) |
 | `%advent_days_remaining%` | Days until Dec 24 |
-| `%advent_claimed%` / `%advent_claimed_count%` | Claimed days of the player |
-| `%advent_remaining%` | Unclaimed days of the player |
+| `%advent_claimed%` / `%advent_claimed_count%` | Configured reward days claimed by the player |
+| `%advent_reward_count%` | Number of reward days configured |
+| `%advent_remaining%` | Configured, unclaimed reward days |
+| `%money%` | The current reward's money amount, formatted with `settings.money` |
+| `%money_raw%` / `%money_amount%` | The current reward's raw decimal money amount |
 | `%advent_next_day%` | Next unclaimed day (or `-`) |
-| `%advent_finished%` | `true`/`false` — all 24 claimed |
+| `%advent_finished%` | `true`/`false` — all configured reward days claimed |
 | `%advent_started%` | `true`/`false` — calendar started |
 | `%advent_calendar_name%` | Calendar name |
 | `%start_date%` / `%end_date%` | `yyyy-MM-dd` |

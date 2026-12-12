@@ -5,6 +5,7 @@ import com.adventcalendar.manager.AdventManager;
 import com.adventcalendar.model.DoorState;
 import com.adventcalendar.model.ItemDef;
 import com.adventcalendar.model.Reward;
+import com.adventcalendar.model.SlimefunItemDef;
 import com.adventcalendar.model.TextureDef;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextDecoration;
@@ -80,6 +81,7 @@ public class ItemFactory {
             }
         }
         String resolvedName = manager.resolve(player, name, reward.day());
+        lore = appendRewardSummary(player, reward, lore);
         if (state == DoorState.AVAILABLE) {
             lore = withClaimGuidance(lore);
             if (manager.hasClaimedToday(player)) {
@@ -90,6 +92,65 @@ public class ItemFactory {
         List<String> resolvedLore = manager.resolve(player, lore, reward.day());
         return buildItem(material, resolvedName, resolvedLore, glint, reward.attributes(),
                 textureId, directTexture, "door_day_" + reward.day());
+    }
+
+    /** Builds a neutral, non-claimable slot when no reward is configured for a day. */
+    public ItemStack buildUnconfiguredDoor(Player player, int day) {
+        String displayName = manager.resolve(player, "&7Day " + Math.max(1, day) + " &8- Not configured", null);
+        List<String> lore = List.of(manager.resolve(player,
+                "&8Add this day under &7rewards.\"" + Math.max(1, day) + "\"&8 in config.yml.", null));
+        return buildItem(Material.LIGHT_GRAY_STAINED_GLASS_PANE, displayName, lore, false,
+                List.of(), "", "", "unconfigured_day_" + day);
+    }
+
+    private List<String> appendRewardSummary(Player player, Reward reward, List<String> existingLore) {
+        List<String> result = existingLore == null ? new ArrayList<>() : new ArrayList<>(existingLore);
+        List<String> summary = new ArrayList<>();
+        boolean hasItems = !reward.items().isEmpty() || !reward.slimefunItems().isEmpty();
+        if (hasItems) {
+            summary.add("&#AAAAAA Rewards:");
+            for (ItemDef item : reward.items()) {
+                String name = item.displayName() == null || item.displayName().isBlank()
+                        ? humanize(item.material()) : item.displayName();
+                summary.add("&#777777- &#FFFFFF" + item.amount() + "x " + name);
+            }
+            for (SlimefunItemDef item : reward.slimefunItems()) {
+                summary.add("&#777777- &#FFFFFF" + item.amount() + "x "
+                        + manager.getSlimefunDisplayName(item.id()));
+            }
+        }
+        String moneyLine = manager.getMoneyLoreLine(player, reward.day());
+        if (moneyLine != null && !moneyLine.isBlank()) {
+            summary.add(moneyLine);
+        }
+        if (summary.isEmpty()) {
+            return result;
+        }
+
+        int insertAt = result.size();
+        for (int i = 0; i < result.size(); i++) {
+            String line = result.get(i);
+            if (line != null && line.toLowerCase(Locale.ROOT).contains("click to claim")) {
+                insertAt = i;
+                break;
+            }
+        }
+        result.addAll(insertAt, summary);
+        return result;
+    }
+
+    private String humanize(Material material) {
+        StringBuilder name = new StringBuilder();
+        for (String word : material.name().toLowerCase(Locale.ROOT).split("_")) {
+            if (word.isEmpty()) {
+                continue;
+            }
+            if (name.length() > 0) {
+                name.append(' ');
+            }
+            name.append(Character.toUpperCase(word.charAt(0))).append(word.substring(1));
+        }
+        return name.toString();
     }
 
     /** Adds the one-reward-per-day instructions even to an older existing config.yml. */

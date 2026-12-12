@@ -160,7 +160,8 @@ public class AdventCommand implements CommandExecutor, TabCompleter {
             if (manager.testReward(target, day)) {
                 sendFeedback(sender, feedback);
             } else {
-                sendFeedback(sender, manager.resolve(null, manager.getMessage("invalid-day"), null));
+                sendFeedback(sender, manager.resolve(null,
+                        "&#FF5555 Reward test failed; check the target player's message.", null));
             }
         }, () -> sendFeedback(sender, retiredFeedback));
     }
