@@ -1,0 +1,20 @@
+name: AdventCalendar
+version: 1.0.0
+main: com.adventcalendar.AdventCalendarPlugin
+api-version: '1.21'
+folia-supported: true
+description: Fully config-driven Advent Calendar with 24 rewards for Folia 1.21.11. PlugMan compatible.
+author: AdventCalendar
+softdepend:
+  - PlaceholderAPI
+commands:
+  advent:
+    description: Open the Advent Calendar menu
+    usage: /advent [open|reload|reset <player> [day]|info|help]
+permissions:
+  adventcalendar.use:
+    description: Open the Advent Calendar menu
+    default: true
+  adventcalendar.admin:
+    description: Reload config and reset player claims
+    default: op

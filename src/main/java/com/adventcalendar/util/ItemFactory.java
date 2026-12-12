@@ -1,0 +1,219 @@
+package com.adventcalendar.util;
+
+import com.adventcalendar.AdventCalendarPlugin;
+import com.adventcalendar.manager.AdventManager;
+import com.adventcalendar.model.DoorState;
+import com.adventcalendar.model.ItemDef;
+import com.adventcalendar.model.Reward;
+import com.adventcalendar.model.TextureDef;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeModifier;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.EquipmentSlotGroup;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.SkullMeta;
+import org.bukkit.profile.PlayerProfile;
+import org.bukkit.profile.PlayerProfileProperty;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Builds door items and reward items from config data:
+ * display name, lore, enchant glint, attributes and head textures.
+ */
+public class ItemFactory {
+
+    private final AdventCalendarPlugin plugin;
+    private final AdventManager manager;
+
+    public ItemFactory(AdventCalendarPlugin plugin, AdventManager manager) {
+        this.plugin = plugin;
+        this.manager = manager;
+    }
+
+    /** Builds the door item for a day in the given state. */
+    public ItemStack buildDoorItem(Player player, Reward reward, DoorState state) {
+        String name;
+        List<String> lore;
+        String textureId;
+        String directTexture;
+        boolean glint;
+        Material material;
+        switch (state) {
+            case CLAIMED -> {
+                name = reward.claimedDisplayName();
+                lore = reward.claimedLore();
+                textureId = reward.claimedHeadTextureId();
+                directTexture = reward.claimedHeadTexture();
+                glint = false;
+                material = reward.material();
+            }
+            case LOCKED -> {
+                name = reward.lockedDisplayName();
+                lore = reward.lockedLore();
+                textureId = reward.lockedHeadTextureId();
+                directTexture = reward.lockedHeadTexture();
+                glint = false;
+                material = Material.BARRIER;
+            }
+            default -> {
+                name = reward.displayName();
+                lore = reward.lore();
+                textureId = reward.headTextureId();
+                directTexture = reward.headTexture();
+                glint = reward.glint();
+                material = reward.material();
+            }
+        }
+        String resolvedName = manager.resolve(player, name, reward.day());
+        List<String> resolvedLore = manager.resolve(player, lore, reward.day());
+        return buildItem(material, resolvedName, resolvedLore, glint, reward.attributes(),
+                textureId, directTexture, "door_day_" + reward.day());
+    }
+
+    /** Builds one reward item that is given to the player on claim. */
+    public ItemStack buildRewardItem(ItemDef def, Player player, Integer day) {
+        String resolvedName = manager.resolve(player, def.displayName(), day);
+        List<String> resolvedLore = manager.resolve(player, def.lore(), day);
+        ItemStack item = buildItem(def.material(), resolvedName, resolvedLore, def.glint(),
+                def.attributes(), def.headTextureId(), def.headTexture(), "reward_item");
+        item.setAmount(Math.max(1, def.amount()));
+        return item;
+    }
+
+    private ItemStack buildItem(Material material, String displayName, List<String> lore, boolean glint,
+                                List<String> attributes, String textureId, String directTexture, String keyPrefix) {
+        boolean hasTexture = (textureId != null && !textureId.isBlank())
+                || (directTexture != null && !directTexture.isBlank());
+        Material effective = hasTexture ? Material.PLAYER_HEAD : material;
+        ItemStack item = new ItemStack(effective);
+        ItemMeta meta = item.getItemMeta();
+        if (meta == null) {
+            return item;
+        }
+
+        if (displayName != null) {
+            meta.displayName(LegacyComponentSerializer.legacySection().deserialize(displayName));
+        }
+        if (lore != null && !lore.isEmpty()) {
+            List<Component> lines = new ArrayList<>(lore.size());
+            for (String line : lore) {
+                lines.add(LegacyComponentSerializer.legacySection().deserialize(line));
+            }
+            meta.lore(lines);
+        }
+        meta.setEnchantmentGlintOverride(glint);
+        applyAttributes(meta, attributes, keyPrefix);
+        if (meta instanceof SkullMeta skull) {
+            applyHeadTexture(skull, textureId, directTexture);
+        }
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private void applyHeadTexture(SkullMeta meta, String textureId, String directTexture) {
+        String value = directTexture;
+        String owner = null;
+        if (textureId != null && !textureId.isBlank()) {
+            TextureDef texture = manager.getTexture(textureId);
+            if (texture != null) {
+                value = texture.value();
+                owner = texture.owner();
+            }
+        }
+        if (value != null && !value.isBlank()) {
+            // Base64 texture value (non-blocking, resolved by the client).
+            PlayerProfile profile = Bukkit.createPlayerProfile(UUID.randomUUID(), "AdventHead");
+            profile.getProperties().addProperty(new PlayerProfileProperty("textures", value.trim()));
+            meta.setOwnerProfile(profile);
+        } else if (owner != null && !owner.isBlank()) {
+            // Minecraft account name (e.g. MHF_Present1), resolved async by the server.
+            PlayerProfile profile = Bukkit.createPlayerProfile(owner.trim());
+            meta.setOwnerProfile(profile);
+        }
+    }
+
+    private void applyAttributes(ItemMeta meta, List<String> attributes, String keyPrefix) {
+        if (attributes == null || attributes.isEmpty()) {
+            return;
+        }
+        int index = 0;
+        for (String raw : attributes) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            String[] parts = raw.split(":");
+            if (parts.length < 3) {
+                plugin.getLogger().warning("Invalid attribute '" + raw + "' (expected key:amount:operation:slot).");
+                continue;
+            }
+            Attribute attribute = resolveAttribute(parts[0].trim());
+            if (attribute == null) {
+                plugin.getLogger().warning("Unknown attribute '" + parts[0].trim() + "'.");
+                continue;
+            }
+            double amount;
+            try {
+                amount = Double.parseDouble(parts[1].trim());
+            } catch (NumberFormatException e) {
+                plugin.getLogger().warning("Invalid attribute amount in '" + raw + "'.");
+                continue;
+            }
+            AttributeModifier.Operation operation = parseOperation(parts[2].trim());
+            EquipmentSlotGroup slot = parts.length >= 4 ? parseSlot(parts[3].trim()) : EquipmentSlotGroup.HAND;
+            String keyName = (keyPrefix + "_" + index).toLowerCase().replaceAll("[^a-z0-9._-]", "_");
+            NamespacedKey key = new NamespacedKey(plugin, keyName);
+            meta.addAttributeModifier(attribute, new AttributeModifier(key, amount, operation), slot);
+            index++;
+        }
+    }
+
+    private Attribute resolveAttribute(String name) {
+        try {
+            String normalized = name.trim().toLowerCase();
+            if (normalized.startsWith("generic_")) {
+                normalized = normalized.substring("generic_".length());
+            }
+            if (normalized.startsWith("player_")) {
+                normalized = normalized.substring("player_".length());
+            }
+            if (normalized.startsWith("zombie_")) {
+                normalized = normalized.substring("zombie_".length());
+            }
+            Attribute attribute = Registry.ATTRIBUTE.get(NamespacedKey.minecraft(normalized));
+            if (attribute != null) {
+                return attribute;
+            }
+            return Registry.ATTRIBUTE.get(NamespacedKey.minecraft(name.trim().toLowerCase()));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private AttributeModifier.Operation parseOperation(String name) {
+        try {
+            return AttributeModifier.Operation.valueOf(name.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            plugin.getLogger().warning("Unknown attribute operation '" + name + "', using ADD_NUMBER.");
+            return AttributeModifier.Operation.ADD_NUMBER;
+        }
+    }
+
+    private EquipmentSlotGroup parseSlot(String name) {
+        try {
+            return EquipmentSlotGroup.valueOf(name.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            plugin.getLogger().warning("Unknown equipment slot '" + name + "', using HAND.");
+            return EquipmentSlotGroup.HAND;
+        }
+    }
+}
