@@ -7,6 +7,7 @@ import com.adventcalendar.model.ItemDef;
 import com.adventcalendar.model.Reward;
 import com.adventcalendar.model.TextureDef;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -27,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -78,9 +80,71 @@ public class ItemFactory {
             }
         }
         String resolvedName = manager.resolve(player, name, reward.day());
+        if (state == DoorState.AVAILABLE) {
+            lore = withClaimGuidance(lore);
+            if (manager.hasClaimedToday(player)) {
+                lore = withDailyLimitNotice(lore);
+                glint = false;
+            }
+        }
         List<String> resolvedLore = manager.resolve(player, lore, reward.day());
         return buildItem(material, resolvedName, resolvedLore, glint, reward.attributes(),
                 textureId, directTexture, "door_day_" + reward.day());
+    }
+
+    /** Adds the one-reward-per-day instructions even to an older existing config.yml. */
+    private List<String> withClaimGuidance(List<String> lore) {
+        List<String> result = lore == null ? new ArrayList<>() : new ArrayList<>(lore);
+        String claimLine = "&#AAAAAA Claim this door to receive its reward.";
+        String limitLine = "&#FFAA00 Limit: 1 reward can be claimed per day.";
+        boolean hasClaimLine = result.stream().filter(line -> line != null)
+                .map(line -> line.toLowerCase(Locale.ROOT))
+                .anyMatch(line -> line.contains("claim this door to receive its reward"));
+        boolean hasLimitLine = result.stream().filter(line -> line != null)
+                .map(line -> line.toLowerCase(Locale.ROOT))
+                .anyMatch(line -> line.contains("1 reward") && line.contains("per day"));
+
+        int insertAt = result.size();
+        for (int i = 0; i < result.size(); i++) {
+            String line = result.get(i);
+            if (line != null && line.toLowerCase(Locale.ROOT).contains("click to claim")) {
+                insertAt = i;
+                break;
+            }
+        }
+        if (!hasClaimLine) {
+            result.add(insertAt++, claimLine);
+        }
+        if (!hasLimitLine) {
+            result.add(insertAt, limitLine);
+        }
+        return result;
+    }
+
+    /** Shows why other available doors cannot be claimed after today's reward was taken. */
+    private List<String> withDailyLimitNotice(List<String> lore) {
+        List<String> result = new ArrayList<>(lore);
+        boolean alreadyExplained = result.stream().filter(line -> line != null)
+                .map(line -> line.toLowerCase(Locale.ROOT))
+                .anyMatch(line -> line.contains("claimed") && line.contains("today"));
+        if (alreadyExplained) {
+            return result;
+        }
+
+        String notice = manager.getMessage("already-claimed-today");
+        if (notice == null || notice.isBlank()) {
+            notice = "&#FF5555 You already claimed a reward today. Come back tomorrow!";
+        }
+        int insertAt = result.size();
+        for (int i = 0; i < result.size(); i++) {
+            String line = result.get(i);
+            if (line != null && line.toLowerCase(Locale.ROOT).contains("click to claim")) {
+                insertAt = i;
+                break;
+            }
+        }
+        result.add(insertAt, notice);
+        return result;
     }
 
     /** Builds one reward item that is given to the player on claim. */
@@ -105,12 +169,12 @@ public class ItemFactory {
         }
 
         if (displayName != null) {
-            meta.displayName(LegacyComponentSerializer.legacySection().deserialize(displayName));
+            meta.displayName(noItalic(displayName));
         }
         if (lore != null && !lore.isEmpty()) {
             List<Component> lines = new ArrayList<>(lore.size());
             for (String line : lore) {
-                lines.add(LegacyComponentSerializer.legacySection().deserialize(line));
+                lines.add(noItalic(line));
             }
             meta.lore(lines);
         }
@@ -121,6 +185,12 @@ public class ItemFactory {
         }
         item.setItemMeta(meta);
         return item;
+    }
+
+    /** Deserializes legacy text and forces non-italic (item names/lore are italic by default). */
+    private Component noItalic(String text) {
+        return LegacyComponentSerializer.legacySection().deserialize(text)
+                .decoration(TextDecoration.ITALIC, TextDecoration.State.FALSE);
     }
 
     private void applyHeadTexture(SkullMeta meta, String textureId, String directTexture) {

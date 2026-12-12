@@ -21,6 +21,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 
 import java.time.DateTimeException;
 import java.time.LocalDate;
+import java.time.MonthDay;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
@@ -48,7 +49,8 @@ public class AdventManager {
     private final boolean papiEnabled;
 
     private String calendarName = "Advent Calendar";
-    private LocalDate startDate = LocalDate.now();
+    private MonthDay startMonthDay = MonthDay.of(12, 1);
+    private LocalDate startDate = LocalDate.of(2026, 12, 1);
     private ZoneId zone = ZoneId.systemDefault();
     private String menuTitle = "Advent Calendar";
     private int menuSize = 54;
@@ -74,8 +76,10 @@ public class AdventManager {
         FileConfiguration cfg = plugin.getConfig();
 
         calendarName = cfg.getString("settings.calendar-name", "Advent Calendar");
-        startDate = parseDate(cfg.getString("settings.start-date", "2025-12-01"));
-        zone = parseZone(cfg.getString("settings.timezone", "UTC"));
+        zone = parseZone(cfg.getString("settings.timezone", "Europe/Helsinki"));
+        startMonthDay = parseStartMonthDay(cfg.getString("settings.start-date", "12-01"));
+        startDate = startMonthDay.atYear(LocalDate.now(zone).getYear());
+        claims.activateSeason(startDate.getYear());
         menuTitle = cfg.getString("settings.menu-title", "Advent Calendar");
         menuSize = clampMenuSize(cfg.getInt("settings.menu-size", 54));
         fillerMaterial = parseMaterial(cfg.getString("settings.filler-material", "BLACK_STAINED_GLASS_PANE"),
@@ -100,6 +104,8 @@ public class AdventManager {
                 messages.put(key.toLowerCase(), messageSection.getString(key, ""));
             }
         }
+        messages.putIfAbsent("already-claimed-today",
+                "&#FF5555 You already claimed a reward today. Come back tomorrow!");
 
         textures.clear();
         ConfigurationSection textureSection = cfg.getConfigurationSection("textures");
@@ -202,6 +208,7 @@ public class AdventManager {
     // ------------------------------------------------------------------ dates
 
     public int currentDay() {
+        refreshSeason();
         long diff = ChronoUnit.DAYS.between(startDate, LocalDate.now(zone));
         return (int) (diff + 1);
     }
@@ -211,21 +218,29 @@ public class AdventManager {
     }
 
     public LocalDate unlockDate(int day) {
+        refreshSeason();
         return startDate.plusDays(day - 1L);
     }
 
     public long daysUntil(int day) {
+        refreshSeason();
         return ChronoUnit.DAYS.between(LocalDate.now(zone), unlockDate(day));
     }
 
     public DoorState stateOf(Player player, int day) {
+        int current = currentDay();
         if (claims.hasClaimed(player.getUniqueId(), day)) {
             return DoorState.CLAIMED;
         }
-        if (day > currentDay()) {
+        if (day > current) {
             return DoorState.LOCKED;
         }
         return DoorState.AVAILABLE;
+    }
+
+    public boolean hasClaimedToday(Player player) {
+        refreshSeason();
+        return claims.claimedOn(player.getUniqueId(), LocalDate.now(zone));
     }
 
     public boolean isAllClaimed(Player player) {
@@ -235,6 +250,9 @@ public class AdventManager {
     // ------------------------------------------------------------------ claim
 
     public ClaimResult tryClaim(Player player, int day) {
+        if (day < 1 || day > 24) {
+            return ClaimResult.NOT_REACHED;
+        }
         Reward reward = rewards[day];
         if (reward == null) {
             return ClaimResult.NOT_REACHED;
@@ -255,6 +273,46 @@ public class AdventManager {
             return ClaimResult.NOT_REACHED;
         }
 
+        LocalDate today = LocalDate.now(zone);
+        if (claims.claimedOn(player.getUniqueId(), today)) {
+            sendMessage(player, "already-claimed-today", day);
+            playSound(player, "already-claimed");
+            return ClaimResult.ALREADY_CLAIMED;
+        }
+
+        // Persist the claim before dispatching commands, so re-entrant commands cannot double-claim.
+        claims.addClaim(player.getUniqueId(), day, today);
+        deliverReward(player, reward, day);
+        sendRewardMessage(player, reward, day);
+
+        if (isAllClaimed(player)) {
+            sendMessage(player, "finished", day);
+            playSound(player, "finished");
+        }
+        return ClaimResult.CLAIMED;
+    }
+
+    /**
+     * Gives a configured reward for testing. This deliberately ignores unlock dates,
+     * duplicate claims and the daily limit, and never records a claim in claims.yml.
+     * Reward item definitions and configured console commands are both executed.
+     */
+    public boolean testReward(Player player, int day) {
+        if (day < 1 || day > 24) {
+            return false;
+        }
+        Reward reward = rewards[day];
+        if (reward == null) {
+            return false;
+        }
+        deliverReward(player, reward, day);
+        sendRewardMessage(player, reward, day);
+        player.sendMessage(resolve(player,
+                "&#AAAAAA [Test] This reward was not recorded as a calendar claim.", day));
+        return true;
+    }
+
+    private void deliverReward(Player player, Reward reward, int day) {
         // Give reward items (overflow drops at the player's feet).
         for (ItemDef def : reward.items()) {
             ItemStack item = itemFactory.buildRewardItem(def, player, day);
@@ -271,21 +329,17 @@ public class AdventManager {
             }
             Bukkit.dispatchCommand(Bukkit.getConsoleSender(), applyPlaceholders(player, rawCommand, day));
         }
+    }
 
-        claims.addClaim(player.getUniqueId(), day);
+    private void sendRewardMessage(Player player, Reward reward, int day) {
         playSound(player, "claim");
-
         String message = reward.message();
         if (message == null || message.isBlank()) {
             message = getMessage("claim");
         }
-        player.sendMessage(resolve(player, message, day));
-
-        if (isAllClaimed(player)) {
-            sendMessage(player, "finished", day);
-            playSound(player, "finished");
+        if (message != null && !message.isBlank()) {
+            player.sendMessage(resolve(player, message, day));
         }
-        return ClaimResult.CLAIMED;
     }
 
     // ------------------------------------------------------------------ items
@@ -393,15 +447,31 @@ public class AdventManager {
 
     // ----------------------------------------------------------------- helpers
 
-    private LocalDate parseDate(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return LocalDate.now();
+    /** Re-evaluates the annual calendar at New Year, even if the server stays running. */
+    private void refreshSeason() {
+        int currentYear = LocalDate.now(zone).getYear();
+        LocalDate currentSeasonStart = startMonthDay.atYear(currentYear);
+        if (!currentSeasonStart.equals(startDate)) {
+            startDate = currentSeasonStart;
+            claims.activateSeason(currentYear);
         }
+    }
+
+    private MonthDay parseStartMonthDay(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return MonthDay.of(12, 1);
+        }
+        String value = raw.trim();
         try {
-            return LocalDate.parse(raw.trim());
+            // Accept the new recurring MM-dd format and legacy yyyy-MM-dd configs.
+            if (value.length() == 10) {
+                return MonthDay.from(LocalDate.parse(value));
+            }
+            return MonthDay.parse("--" + value);
         } catch (DateTimeParseException e) {
-            plugin.getLogger().warning("Invalid start-date '" + raw + "' (expected yyyy-MM-dd). Using today.");
-            return LocalDate.now();
+            plugin.getLogger().warning("Invalid start-date '" + raw
+                    + "' (expected MM-dd or yyyy-MM-dd). Using December 1.");
+            return MonthDay.of(12, 1);
         }
     }
 
@@ -485,6 +555,7 @@ public class AdventManager {
     // ----------------------------------------------------------------- getters
 
     public LocalDate getStartDate() {
+        refreshSeason();
         return startDate;
     }
 

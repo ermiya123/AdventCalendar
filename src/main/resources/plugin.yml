@@ -10,11 +10,11 @@ softdepend:
 commands:
   advent:
     description: Open the Advent Calendar menu
-    usage: /advent [open|reload|reset <player> [day]|info|help]
+    usage: /advent [open|reload|reset <player> [day]|test <day>|test <player> <day>|info|help]
 permissions:
   adventcalendar.use:
     description: Open the Advent Calendar menu
     default: true
   adventcalendar.admin:
-    description: Reload config and reset player claims
+    description: Reload config, reset claims, and test rewards
     default: op
