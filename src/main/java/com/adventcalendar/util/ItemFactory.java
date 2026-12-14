@@ -5,10 +5,13 @@ import com.adventcalendar.manager.AdventManager;
 import com.adventcalendar.model.DoorState;
 import com.adventcalendar.model.ItemDef;
 import com.adventcalendar.model.Reward;
+import com.adventcalendar.model.SlimefunItemDef;
 import com.adventcalendar.model.TextureDef;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
@@ -20,10 +23,14 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.profile.PlayerProfile;
-import org.bukkit.profile.PlayerProfileProperty;
 
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -75,9 +82,112 @@ public class ItemFactory {
             }
         }
         String resolvedName = manager.resolve(player, name, reward.day());
+        lore = appendRewardSummary(reward, lore);
+        if (state == DoorState.AVAILABLE) {
+            lore = withClaimGuidance(player, reward.day(), lore);
+        }
         List<String> resolvedLore = manager.resolve(player, lore, reward.day());
         return buildItem(material, resolvedName, resolvedLore, glint, reward.attributes(),
                 textureId, directTexture, "door_day_" + reward.day());
+    }
+
+    /** Builds a neutral, non-claimable slot when no reward is configured for a day. */
+    public ItemStack buildUnconfiguredDoor(Player player, int day) {
+        String displayName = manager.resolve(player, "&7Day " + Math.max(1, day) + " &8- Not configured", null);
+        List<String> lore = List.of(manager.resolve(player,
+                "&8Add this day under &7rewards.\"" + Math.max(1, day) + "\"&8 in config.yml.", null));
+        return buildItem(Material.LIGHT_GRAY_STAINED_GLASS_PANE, displayName, lore, false,
+                List.of(), "", "", "unconfigured_day_" + day);
+    }
+
+    private List<String> appendRewardSummary(Reward reward, List<String> existingLore) {
+        List<String> result = existingLore == null ? new ArrayList<>() : new ArrayList<>(existingLore);
+        List<String> summary = new ArrayList<>();
+        boolean hasItems = !reward.items().isEmpty() || !reward.slimefunItems().isEmpty();
+        String moneyLine = manager.getMoneyLoreLine(reward.day());
+        boolean hasMoney = moneyLine != null;
+
+        if (hasItems || hasMoney) {
+            String header = manager.getRewardLoreHeader();
+            if (header != null) {
+                summary.add(header);
+            }
+            for (ItemDef item : reward.items()) {
+                String name = item.displayName() == null || item.displayName().isBlank()
+                        ? humanize(item.material()) : item.displayName();
+                String line = manager.formatRewardItemLore(item.amount(), name,
+                        item.material().name(), "vanilla");
+                if (line != null) {
+                    summary.add(line);
+                }
+            }
+            for (SlimefunItemDef item : reward.slimefunItems()) {
+                String line = manager.formatRewardItemLore(item.amount(),
+                        manager.getSlimefunDisplayName(item.id()), item.id(), "slimefun");
+                if (line != null) {
+                    summary.add(line);
+                }
+            }
+            if (moneyLine != null && !moneyLine.isBlank()) {
+                summary.add(moneyLine);
+            }
+        }
+        if (summary.isEmpty()) {
+            return result;
+        }
+
+        int insertAt = result.size();
+        for (int i = 0; i < result.size(); i++) {
+            String line = result.get(i);
+            if (line != null && line.toLowerCase(Locale.ROOT).contains("click to claim")) {
+                insertAt = i;
+                break;
+            }
+        }
+        result.addAll(insertAt, summary);
+        return result;
+    }
+
+    private String humanize(Material material) {
+        StringBuilder name = new StringBuilder();
+        for (String word : material.name().toLowerCase(Locale.ROOT).split("_")) {
+            if (word.isEmpty()) {
+                continue;
+            }
+            if (name.length() > 0) {
+                name.append(' ');
+            }
+            name.append(Character.toUpperCase(word.charAt(0))).append(word.substring(1));
+        }
+        return name.toString();
+    }
+
+    /** Adds the optional, globally configured claim hint to an available door. */
+    private List<String> withClaimGuidance(Player player, int day, List<String> lore) {
+        List<String> result = lore == null ? new ArrayList<>() : new ArrayList<>(lore);
+        String claimLine = manager.getRewardLoreClaimLine();
+        if (claimLine == null || claimLine.isBlank()) {
+            return result;
+        }
+
+        String expected = ChatColor.stripColor(manager.resolve(player, claimLine, day));
+        boolean alreadyPresent = result.stream().filter(line -> line != null)
+                .map(line -> ChatColor.stripColor(manager.resolve(player, line, day)))
+                .anyMatch(line -> {
+                    if (line == null) {
+                        return false;
+                    }
+                    String plain = line.trim();
+                    String normalized = plain.toLowerCase(Locale.ROOT);
+                    return (expected != null && plain.equalsIgnoreCase(expected.trim()))
+                            || normalized.contains("click to claim")
+                            || normalized.contains("claim this door to receive its reward");
+                });
+        if (alreadyPresent) {
+            return result;
+        }
+        result.add(claimLine);
+        return result;
     }
 
     /** Builds one reward item that is given to the player on claim. */
@@ -102,12 +212,12 @@ public class ItemFactory {
         }
 
         if (displayName != null) {
-            meta.displayName(LegacyComponentSerializer.legacySection().deserialize(displayName));
+            meta.displayName(noItalic(displayName));
         }
         if (lore != null && !lore.isEmpty()) {
             List<Component> lines = new ArrayList<>(lore.size());
             for (String line : lore) {
-                lines.add(LegacyComponentSerializer.legacySection().deserialize(line));
+                lines.add(noItalic(isDynamicLoreLine(line) ? "" : line));
             }
             meta.lore(lines);
         }
@@ -118,6 +228,18 @@ public class ItemFactory {
         }
         item.setItemMeta(meta);
         return item;
+    }
+
+    /** Converts a literal Dynamic lore entry to the requested empty lore line. */
+    private boolean isDynamicLoreLine(String text) {
+        String plain = ChatColor.stripColor(text);
+        return plain != null && plain.trim().equalsIgnoreCase("Dynamic");
+    }
+
+    /** Deserializes legacy text and forces non-italic (item names/lore are italic by default). */
+    private Component noItalic(String text) {
+        return LegacyComponentSerializer.legacySection().deserialize(text)
+                .decoration(TextDecoration.ITALIC, TextDecoration.State.FALSE);
     }
 
     private void applyHeadTexture(SkullMeta meta, String textureId, String directTexture) {
@@ -131,14 +253,50 @@ public class ItemFactory {
             }
         }
         if (value != null && !value.isBlank()) {
-            // Base64 texture value (non-blocking, resolved by the client).
+            // Base64 texture value or texture URL -> skin URL (non-blocking).
+            String skinUrl = resolveSkinUrl(value.trim());
+            if (skinUrl == null) {
+                plugin.getLogger().warning("Could not resolve a skin URL from head texture value '" + value.trim() + "'.");
+                return;
+            }
             PlayerProfile profile = Bukkit.createPlayerProfile(UUID.randomUUID(), "AdventHead");
-            profile.getProperties().addProperty(new PlayerProfileProperty("textures", value.trim()));
+            try {
+                profile.getTextures().setSkin(new URL(skinUrl));
+            } catch (MalformedURLException e) {
+                plugin.getLogger().warning("Invalid skin URL '" + skinUrl + "'.");
+                return;
+            }
             meta.setOwnerProfile(profile);
         } else if (owner != null && !owner.isBlank()) {
             // Minecraft account name (e.g. MHF_Present1), resolved async by the server.
             PlayerProfile profile = Bukkit.createPlayerProfile(owner.trim());
             meta.setOwnerProfile(profile);
+        }
+    }
+
+    /**
+     * Accepts either a textures.minecraft.net URL or a base64 texture value
+     * and returns the skin URL.
+     */
+    private String resolveSkinUrl(String value) {
+        if (value.startsWith("http://") || value.startsWith("https://")) {
+            return value;
+        }
+        try {
+            String json = new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
+            int urlKey = json.indexOf("\"url\"");
+            if (urlKey < 0) {
+                return null;
+            }
+            int colon = json.indexOf(':', urlKey);
+            int firstQuote = json.indexOf('"', colon);
+            int secondQuote = json.indexOf('"', firstQuote + 1);
+            if (firstQuote < 0 || secondQuote < 0) {
+                return null;
+            }
+            return json.substring(firstQuote + 1, secondQuote);
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 
@@ -172,7 +330,7 @@ public class ItemFactory {
             EquipmentSlotGroup slot = parts.length >= 4 ? parseSlot(parts[3].trim()) : EquipmentSlotGroup.HAND;
             String keyName = (keyPrefix + "_" + index).toLowerCase().replaceAll("[^a-z0-9._-]", "_");
             NamespacedKey key = new NamespacedKey(plugin, keyName);
-            meta.addAttributeModifier(attribute, new AttributeModifier(key, amount, operation), slot);
+            meta.addAttributeModifier(attribute, new AttributeModifier(key, amount, operation, slot));
             index++;
         }
     }
@@ -209,11 +367,11 @@ public class ItemFactory {
     }
 
     private EquipmentSlotGroup parseSlot(String name) {
-        try {
-            return EquipmentSlotGroup.valueOf(name.trim().toUpperCase());
-        } catch (IllegalArgumentException e) {
+        EquipmentSlotGroup slot = EquipmentSlotGroup.getByName(name.trim().toLowerCase());
+        if (slot == null) {
             plugin.getLogger().warning("Unknown equipment slot '" + name + "', using HAND.");
             return EquipmentSlotGroup.HAND;
         }
+        return slot;
     }
 }

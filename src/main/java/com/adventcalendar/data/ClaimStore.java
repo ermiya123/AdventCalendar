@@ -1,6 +1,7 @@
 package com.adventcalendar.data;
 
 import com.adventcalendar.AdventCalendarPlugin;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
@@ -12,15 +13,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/**
- * Persists claimed days per player in {@code claims.yml}.
- * Saved on every claim and on plugin disable (PlugMan-safe).
- */
+/** Persists claimed days per player in {@code claims.yml}, separated by season. */
 public class ClaimStore {
 
     private final AdventCalendarPlugin plugin;
     private final File file;
     private final Map<UUID, Set<Integer>> claims = new HashMap<>();
+    private int seasonYear;
 
     public ClaimStore(AdventCalendarPlugin plugin) {
         this.plugin = plugin;
@@ -28,16 +27,20 @@ public class ClaimStore {
         load();
     }
 
-    public void load() {
+    public synchronized void load() {
         claims.clear();
+        seasonYear = 0;
         if (!file.exists()) {
             return;
         }
+
         YamlConfiguration config = YamlConfiguration.loadConfiguration(file);
-        if (!config.isConfigurationSection("players")) {
+        seasonYear = config.getInt("season-year", 0);
+        ConfigurationSection players = config.getConfigurationSection("players");
+        if (players == null) {
             return;
         }
-        for (String uuidString : config.getConfigurationSection("players").getKeys(false)) {
+        for (String uuidString : players.getKeys(false)) {
             try {
                 UUID uuid = UUID.fromString(uuidString);
                 Set<Integer> days = new HashSet<>(config.getIntegerList("players." + uuidString));
@@ -48,8 +51,21 @@ public class ClaimStore {
         }
     }
 
-    public void save() {
+    /** Activates the calendar season for this year; a new season starts with fresh claims. */
+    public synchronized void activateSeason(int year) {
+        if (year < 1 || seasonYear == year) {
+            return;
+        }
+        claims.clear();
+        seasonYear = year;
+        save();
+    }
+
+    public synchronized void save() {
         YamlConfiguration config = new YamlConfiguration();
+        if (seasonYear > 0) {
+            config.set("season-year", seasonYear);
+        }
         for (Map.Entry<UUID, Set<Integer>> entry : claims.entrySet()) {
             config.set("players." + entry.getKey(), new ArrayList<>(entry.getValue()));
         }
@@ -63,29 +79,36 @@ public class ClaimStore {
         }
     }
 
-    public boolean hasClaimed(UUID uuid, int day) {
+    public synchronized boolean hasClaimed(UUID uuid, int day) {
         return claims.getOrDefault(uuid, Set.of()).contains(day);
     }
 
-    public void addClaim(UUID uuid, int day) {
+    public synchronized void addClaim(UUID uuid, int day) {
         claims.computeIfAbsent(uuid, key -> new HashSet<>()).add(day);
         save();
     }
 
-    public int count(UUID uuid) {
+    public synchronized int count(UUID uuid) {
         return claims.getOrDefault(uuid, Set.of()).size();
     }
 
-    public boolean reset(UUID uuid) {
+    public synchronized boolean reset(UUID uuid) {
         boolean removed = claims.remove(uuid) != null;
-        save();
+        if (removed) {
+            save();
+        }
         return removed;
     }
 
-    public boolean resetDay(UUID uuid, int day) {
+    public synchronized boolean resetDay(UUID uuid, int day) {
         Set<Integer> days = claims.get(uuid);
         boolean removed = days != null && days.remove(day);
-        save();
+        if (days != null && days.isEmpty()) {
+            claims.remove(uuid);
+        }
+        if (removed) {
+            save();
+        }
         return removed;
     }
 }

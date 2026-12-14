@@ -41,9 +41,18 @@ public final class TextUtil {
         StringBuilder builder = new StringBuilder();
         while (matcher.find()) {
             matcher.appendReplacement(builder,
-                    Matcher.quoteReplacement(ChatColor.of("#" + matcher.group(1)).toString()));
+                    Matcher.quoteReplacement(hexColor(matcher.group(1))));
         }
         matcher.appendTail(builder);
+        return builder.toString();
+    }
+
+    /** Builds a legacy hex color string (e.g. §x§F§F§D§7§0§0) from "RRGGBB". */
+    private static String hexColor(String hex) {
+        StringBuilder builder = new StringBuilder("§x");
+        for (char c : hex.toCharArray()) {
+            builder.append('§').append(c);
+        }
         return builder.toString();
     }
 }
