@@ -18,10 +18,24 @@ settings:
   auto-open-on-join: false
   filler-material: "BLACK_STAINED_GLASS_PANE"
 
-  # Automatic money line appended to every configured reward's door lore.
-  # Use %money% for the formatted value, %money_raw% for the unformatted amount.
+  # Shared reward display names; individual reward sections can still override these.
+  # Supports the calendar's internal placeholders and PlaceholderAPI placeholders.
+  reward-display:
+    name: "&#FFD700Day %day%"
+    locked-name: "&#FF5555Day %day%"
+    claimed-name: "&#55FF55Day %day% &7(Claimed)"
+
+  # Shared automatic lore for every configured reward door.
+  # Item format placeholders: %amount%, %item_name%, %item_id%, %item_type%.
+  # Other internal placeholders (for example %day%, %unlock_date%, %money%) also work.
+  reward-lore:
+    header: "&#AAAAAA Rewards:"
+    item-format: "&#777777- &#FFFFFF%amount%x %item_name%"
+    money-format: "&#FFD700Money reward: &#55FF55%money%"
+    claim-format: "&#FFAA00 Click to claim!"
+
+  # Currency formatting for %money% and %money_raw% in reward lore/messages.
   money:
-    lore-format: "&#FFD700Money reward: &#55FF55%money%"
     prefix: "$"
     suffix: ""
     compact: true
@@ -42,7 +56,6 @@ settings:
   messages:
     claim: "&#55FF55 You claimed &#FFD700Day %day%&#55FF55!"
     already-claimed: "&#FF5555 You already claimed &#FFD700Day %day%&#FF5555."
-    already-claimed-today: "&#FF5555 You already claimed a reward today. Come back tomorrow!"
     not-reached: "&#FFAA00 Day %day% unlocks on %unlock_date% (%days_until% day(s) left)."
     not-started: "&#FFAA00 The Advent Calendar starts on %start_date%."
     not-configured: "&#AAAAAA This calendar day does not have a reward configured yet."

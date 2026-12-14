@@ -173,7 +173,7 @@ public class AdventCommand implements CommandExecutor, TabCompleter {
                 "&#AAAAAA Calendar: &#55FF55%advent_calendar_name%",
                 "&#AAAAAA Start: &#55FF55%start_date% &#AAAAAA| End: &#55FF55%end_date%",
                 "&#AAAAAA Current day: &#55FF55%advent_day%",
-                "&#AAAAAA Your claimed: &#55FF55%advent_claimed%&#AAAAAA/24",
+                "&#AAAAAA Your claimed: &#55FF55%advent_claimed%&#AAAAAA/%advent_reward_count%",
                 "&#AAAAAA Next reward: &#FFD700Day %advent_next_day% &#AAAAAA(%days_until_next% day(s))"
         };
         for (String line : lines) {

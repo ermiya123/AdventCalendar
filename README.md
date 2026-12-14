@@ -15,7 +15,9 @@ only Folia schedulers are used).
 - Optional Vault economy payouts; Slimefun item names and money amounts appear automatically in door lore
 - Configurable compact money display (K/M/B/T), decimal pattern, prefix, suffix, and lore format
 - Calendar starts on December 1 each year; one reward unlocks per day
-- One normal reward claim per player per calendar day (using the configured timezone)
+- Players can claim every unlocked reward in a day; each configured day can be claimed only once
+- Shared, configurable reward lore/display templates with internal item, money, and calendar placeholders
+- A lore line containing only `Dynamic` is rendered as an empty line
 - Door states: available / locked (day not reached) / already claimed / calendar finished
 - Head textures by base64 value or Minecraft account name (MHF accounts work out of the box)
 - Enchant glint, item attributes, display names and lore per door and per item
@@ -53,8 +55,8 @@ The jar is created at `target/AdventCalendar-1.0.0.jar`.
 
 1. Put the jar into `plugins/` and start the server (or use PlugMan, see below).
 2. Edit `plugins/AdventCalendar/config.yml` — `settings.start-date` defaults to `12-01`
-   (December 1, repeated annually) and `settings.timezone` controls the daily reset.
-   Configure rewards under `rewards."1"` … `rewards."24"`.
+   (December 1, repeated annually); `settings.timezone` controls the calendar's local
+   date and unlock calculations. Configure rewards under `rewards."1"` … `rewards."24"`.
 3. Run `/advent reload`.
 
 The bundled `config.yml` intentionally has `rewards: {}`; no example or default
@@ -83,15 +85,16 @@ The plugin is safe to unload: open menus are closed, claims are saved to
 | `/advent` | Open the calendar menu | `adventcalendar.use` (default: everyone) |
 | `/advent reload` | Reload `config.yml` | `adventcalendar.admin` (default: op) |
 | `/advent reset <player> [day]` | Reset all claims, or one day's claim | `adventcalendar.admin` |
-| `/advent test <day>` | Test a reward on yourself, bypassing dates and daily limit | `adventcalendar.admin` |
+| `/advent test <day>` | Test a reward on yourself, bypassing unlock dates without recording a claim | `adventcalendar.admin` |
 | `/advent test <player> <day>` | Test a reward on an online player | `adventcalendar.admin` |
 | `/advent info` | Show calendar info | — |
 | `/advent help` | Show help | — |
 
 The `test` command gives the configured items and executes that reward's configured
 console commands, but does not save a claim; it can be used repeatedly for testing.
-Normal players can claim at most one unlocked door per calendar date. Each season,
-claims start fresh on December 1.
+Players may claim any number of configured rewards whose days have unlocked, but
+cannot claim a day twice in the same season. Future days remain locked. Claims start
+fresh each calendar year.
 
 ## Config guide
 
@@ -101,13 +104,21 @@ claims start fresh on December 1.
 settings:
   calendar-name: "&#FFD700 Advent Calendar"
   start-date: "12-01"             # MM-dd; legacy yyyy-MM-dd is also accepted, year repeats annually
-  timezone: "Europe/Helsinki"     # daily claim limit resets at midnight in this zone
+  timezone: "Europe/Helsinki"     # used for calendar-date and unlock calculations
   menu-title: "&#FF5555&#FFAA00 Advent Calendar"
   menu-size: 54                   # 27 or 54
   auto-open-on-join: false
   filler-material: "BLACK_STAINED_GLASS_PANE"
+  reward-display:
+    name: "&#FFD700Day %day%"
+    locked-name: "&#FF5555Day %day%"
+    claimed-name: "&#55FF55Day %day% &7(Claimed)"
+  reward-lore:
+    header: "&#AAAAAA Rewards:"
+    item-format: "&#777777- &#FFFFFF%amount%x %item_name%"
+    money-format: "&#FFD700Money reward: &#55FF55%money%"
+    claim-format: "&#FFAA00 Click to claim!"
   money:
-    lore-format: "&#FFD700Money reward: &#55FF55%money%"
     prefix: "$"
     suffix: ""
     compact: true
@@ -126,7 +137,6 @@ settings:
   messages:
     claim: "&#55FF55 You claimed &#FFD700Day %day%&#55FF55!"
     already-claimed: "&#FF5555 You already claimed &#FFD700Day %day%&#FF5555."
-    already-claimed-today: "&#FF5555 You already claimed a reward today. Come back tomorrow!"
     not-reached: "&#FFAA00 Day %day% unlocks on %unlock_date% (%days_until% day(s) left)."
     not-started: "&#FFAA00 The Advent Calendar starts on %start_date%."
     finished: "&#FFD700 You claimed all configured rewards. Merry Christmas!"
@@ -148,8 +158,9 @@ directly with `head-texture: "..."`. If both are empty, the door uses its `mater
 
 The packaged config has `rewards: {}`. Add only the days you want to configure.
 The `items`, `slimefun-items`, `money`, and `commands` sections are optional. The
-plugin automatically adds configured item names/counts and the money line to the
-door lore; Slimefun names are read from Slimefun itself, including its item colors.
+plugin automatically adds item names/counts and the money line using the shared
+`settings.reward-lore` templates. Slimefun names are read from Slimefun itself,
+including its item colors.
 
 ```yaml
 rewards:
@@ -192,14 +203,32 @@ Slimefun circuit boards, `$1.25M`, and runs the configured command. Change IDs t
 the exact IDs registered by your Slimefun installation. For an unconfigured reward
 slot, no items, money, or commands are granted.
 
-### Money formatting
+### Reward display and lore formatting
 
-- `settings.money.lore-format` is the automatic lore line. `%money%` is the formatted reward value; `%money_raw%` and `%money_amount%` are the raw decimal amount.
-- `settings.money.prefix` / `suffix` set currency marks in the displayed value; they do not change the amount deposited by Vault.
-- `compact: true` uses the configured `K`, `M`, `B`, and `T` suffixes. Set it to `false` to show the full amount.
-- `decimal-format` is a Java decimal pattern. For example `0.##` shows at most two decimal places; `0.000` always shows three.
-- Slimefun item names are looked up from Slimefun when the door is built, so translated display names and legacy/hex colors are retained in lore.
-- If a reward contains Slimefun items or money, the matching plugin/integration must be enabled to claim or test that reward. The failed claim is not recorded.
+Shared door names and generated reward lore are configured in `settings.reward-display`
+and `settings.reward-lore`, rather than repeated for every day. Individual reward
+sections may still provide `display-name`, `locked-display-name`, `claimed-display-name`,
+`lore`, `locked-lore`, and `claimed-lore` for per-day customization; those lore lines
+are retained alongside the shared automatic reward summary.
+
+- `settings.reward-display.name`, `locked-name`, and `claimed-name` format the three door states. Per-day display names override these defaults.
+- `settings.reward-lore.header` is shown above the automatic item/money summary.
+- `settings.reward-lore.item-format` is used for every vanilla and Slimefun item entry. It supports `%amount%`, `%item_name%`, `%item_id%`, and `%item_type%` (`vanilla` or `slimefun`).
+- `settings.reward-lore.money-format` is the shared automatic money line. `%money%` is formatted; `%money_raw%` and `%money_amount%` are raw decimal values.
+- `settings.reward-lore.claim-format` is the claim hint on available doors; leave it empty to hide the hint.
+- The standard internal placeholders (such as `%day%`, `%unlock_date%`, `%player_name%`, and PlaceholderAPI placeholders) also work in these formats.
+
+`settings.money.prefix` / `suffix` set currency marks in the displayed value; they do
+not change the amount deposited by Vault. `compact: true` uses the configured `K`,
+`M`, `B`, and `T` suffixes; set it to `false` to show the full amount. `decimal-format`
+is a Java decimal pattern: `0.##` shows at most two decimal places, while `0.000`
+always shows three. Existing configs that still have `settings.money.lore-format`
+continue to use it as a fallback until `settings.reward-lore.money-format` is set.
+
+Slimefun item names are looked up from Slimefun when the door is built, so translated
+display names and legacy/hex colors are retained in lore. If a reward contains
+Slimefun items or money, the matching plugin/integration must be enabled to claim or
+test that reward; a failed claim is not recorded.
 
 ### Attributes
 
@@ -210,6 +239,11 @@ Format: `key:amount:operation:slot`
 - Slots: `HAND`, `OFFHAND`, `HEAD`, `CHEST`, `LEGS`, `FEET`, `BODY`, `MAINHAND`
 
 ### Placeholders
+
+In `settings.reward-lore.item-format`, `%amount%`, `%item_name%`, `%item_id%`, and
+`%item_type%` are replaced for each Vanilla/Slimefun entry (`vanilla` or `slimefun`).
+All other internal placeholders below and PlaceholderAPI placeholders can be used in
+shared reward names and lore formats as well.
 
 | Placeholder | Meaning |
 |---|---|

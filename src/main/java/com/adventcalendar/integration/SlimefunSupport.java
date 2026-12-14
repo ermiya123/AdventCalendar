@@ -4,6 +4,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -110,7 +111,10 @@ public final class SlimefunSupport {
         if (lore != null) {
             List<Component> nonItalicLore = new ArrayList<>(lore.size());
             for (Component line : lore) {
-                nonItalicLore.add(line.decoration(TextDecoration.ITALIC, TextDecoration.State.FALSE));
+                String plain = ChatColor.stripColor(LEGACY.serialize(line));
+                Component adjusted = plain != null && plain.trim().equalsIgnoreCase("Dynamic")
+                        ? Component.empty() : line;
+                nonItalicLore.add(adjusted.decoration(TextDecoration.ITALIC, TextDecoration.State.FALSE));
             }
             meta.lore(nonItalicLore);
         }

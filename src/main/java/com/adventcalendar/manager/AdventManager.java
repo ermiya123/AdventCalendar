@@ -69,7 +69,13 @@ public class AdventManager {
     private Material fillerMaterial = Material.BLACK_STAINED_GLASS_PANE;
     private boolean autoOpenOnJoin = false;
     private ItemDef infoItem;
-    private String moneyLoreFormat = "&#FFD700Money reward: &#55FF55%money%";
+    private String rewardNameFormat = "&#FFD700Day %day%";
+    private String lockedRewardNameFormat = "&#FF5555Day %day%";
+    private String claimedRewardNameFormat = "&#55FF55Day %day% &7(Claimed)";
+    private String rewardLoreHeader = "&#AAAAAA Rewards:";
+    private String rewardLoreItemFormat = "&#777777- &#FFFFFF%amount%x %item_name%";
+    private String rewardLoreMoneyFormat = "&#FFD700Money reward: &#55FF55%money%";
+    private String rewardLoreClaimFormat = "&#FFAA00 Click to claim!";
     private String moneyPrefix = "$";
     private String moneySuffix = "";
     private String moneyDecimalFormat = "0.##";
@@ -104,6 +110,7 @@ public class AdventManager {
                 Material.BLACK_STAINED_GLASS_PANE);
         autoOpenOnJoin = cfg.getBoolean("settings.auto-open-on-join", false);
         loadMoneySettings(cfg);
+        loadRewardFormatSettings(cfg);
 
         sounds.clear();
         ConfigurationSection soundSection = cfg.getConfigurationSection("settings.sounds");
@@ -123,8 +130,6 @@ public class AdventManager {
                 messages.put(key.toLowerCase(), messageSection.getString(key, ""));
             }
         }
-        messages.putIfAbsent("already-claimed-today",
-                "&#FF5555 You already claimed a reward today. Come back tomorrow!");
         messages.putIfAbsent("not-configured", "&#AAAAAA This calendar day does not have a reward configured yet.");
         messages.putIfAbsent("slimefun-unavailable", "&#FF5555 Slimefun is not available; this reward cannot be claimed.");
         messages.putIfAbsent("slimefun-item-not-found", "&#FF5555 Slimefun item '%id%' was not found.");
@@ -162,18 +167,18 @@ public class AdventManager {
         List<SlimefunItemDef> slimefunItems = parseSlimefunItems(sec);
         return new Reward(
                 day,
-                sec.getString("display-name", "&#FFD700 Day " + day),
+                rewardSetting(sec, "display-name", rewardNameFormat),
                 sec.getStringList("lore"),
                 material,
                 sec.getString("head-texture-id", ""),
                 sec.getString("head-texture", ""),
                 sec.getBoolean("enchant-glint", false),
                 sec.getStringList("attributes"),
-                sec.getString("locked-display-name", "&#FF5555 Day " + day),
+                rewardSetting(sec, "locked-display-name", lockedRewardNameFormat),
                 sec.getStringList("locked-lore"),
                 sec.getString("locked-head-texture-id", ""),
                 sec.getString("locked-head-texture", ""),
-                sec.getString("claimed-display-name", "&#55FF55 Day " + day),
+                rewardSetting(sec, "claimed-display-name", claimedRewardNameFormat),
                 sec.getStringList("claimed-lore"),
                 sec.getString("claimed-head-texture-id", ""),
                 sec.getString("claimed-head-texture", ""),
@@ -183,6 +188,11 @@ public class AdventManager {
                 slimefunItems,
                 parseMoney(sec.get("money"))
         );
+    }
+
+    private String rewardSetting(ConfigurationSection section, String path, String fallback) {
+        String configured = section.getString(path);
+        return configured == null ? fallback : configured;
     }
 
     private List<SlimefunItemDef> parseSlimefunItems(ConfigurationSection rewardSection) {
@@ -300,11 +310,6 @@ public class AdventManager {
         return DoorState.AVAILABLE;
     }
 
-    public boolean hasClaimedToday(Player player) {
-        refreshSeason();
-        return claims.claimedOn(player.getUniqueId(), LocalDate.now(zone));
-    }
-
     public int configuredRewardCount() {
         int count = 0;
         for (int day = 1; day <= 24; day++) {
@@ -357,20 +362,13 @@ public class AdventManager {
             return ClaimResult.NOT_REACHED;
         }
 
-        LocalDate today = LocalDate.now(zone);
-        if (claims.claimedOn(player.getUniqueId(), today)) {
-            sendMessage(player, "already-claimed-today", day);
-            playSound(player, "already-claimed");
-            return ClaimResult.ALREADY_CLAIMED;
-        }
-
         List<ItemStack> rewardItems = prepareRewardItems(player, reward, day);
         if (rewardItems == null || !depositMoney(player, reward, day)) {
             return ClaimResult.INTEGRATION_UNAVAILABLE;
         }
 
         // Persist before running configured console commands to prevent re-entrant claims.
-        claims.addClaim(player.getUniqueId(), day, today);
+        claims.addClaim(player.getUniqueId(), day);
         deliverPreparedReward(player, reward, day, rewardItems);
         sendRewardMessage(player, reward, day);
 
@@ -382,8 +380,8 @@ public class AdventManager {
     }
 
     /**
-     * Gives a configured reward for testing. This deliberately ignores unlock dates,
-     * duplicate claims and the daily limit, and never records a claim in claims.yml.
+     * Gives a configured reward for testing. This deliberately ignores unlock dates
+     * and duplicate claims, and never records a claim in claims.yml.
      */
     public boolean testReward(Player player, int day) {
         if (day < 1 || day > 24) {
@@ -587,13 +585,34 @@ public class AdventManager {
         return messages.getOrDefault(key.toLowerCase(), "");
     }
 
-    /** Builds the configured automatic lore line for a positive money reward. */
-    public String getMoneyLoreLine(Player player, int day) {
-        Reward reward = day >= 1 && day <= 24 ? rewards[day] : null;
-        if (reward == null || reward.money().signum() <= 0 || moneyLoreFormat == null || moneyLoreFormat.isBlank()) {
+    public String getRewardLoreHeader() {
+        return rewardLoreHeader == null || rewardLoreHeader.isBlank() ? null : rewardLoreHeader;
+    }
+
+    /** Formats one automatically listed Vanilla or Slimefun reward item. */
+    public String formatRewardItemLore(int amount, String itemName, String itemId, String itemType) {
+        if (rewardLoreItemFormat == null || rewardLoreItemFormat.isBlank()) {
             return null;
         }
-        return resolve(player, moneyLoreFormat, day);
+        return rewardLoreItemFormat
+                .replace("%amount%", String.valueOf(amount))
+                .replace("%item_name%", itemName == null ? "" : itemName)
+                .replace("%item_id%", itemId == null ? "" : itemId)
+                .replace("%item_type%", itemType == null ? "" : itemType);
+    }
+
+    public String getRewardLoreClaimLine() {
+        return rewardLoreClaimFormat == null || rewardLoreClaimFormat.isBlank() ? null : rewardLoreClaimFormat;
+    }
+
+    /** Builds the configured automatic lore line for a positive money reward. */
+    public String getMoneyLoreLine(int day) {
+        Reward reward = day >= 1 && day <= 24 ? rewards[day] : null;
+        if (reward == null || reward.money().signum() <= 0
+                || rewardLoreMoneyFormat == null || rewardLoreMoneyFormat.isBlank()) {
+            return null;
+        }
+        return rewardLoreMoneyFormat;
     }
 
     private String formatMoney(BigDecimal amount) {
@@ -635,9 +654,23 @@ public class AdventManager {
 
     // ----------------------------------------------------------------- helpers
 
+    private void loadRewardFormatSettings(FileConfiguration cfg) {
+        rewardNameFormat = cfg.getString("settings.reward-display.name", "&#FFD700Day %day%");
+        lockedRewardNameFormat = cfg.getString("settings.reward-display.locked-name", "&#FF5555Day %day%");
+        claimedRewardNameFormat = cfg.getString("settings.reward-display.claimed-name",
+                "&#55FF55Day %day% &7(Claimed)");
+
+        rewardLoreHeader = cfg.getString("settings.reward-lore.header", "&#AAAAAA Rewards:");
+        rewardLoreItemFormat = cfg.getString("settings.reward-lore.item-format",
+                "&#777777- &#FFFFFF%amount%x %item_name%");
+        // Keep reading the old path so existing servers retain their custom money line after updating.
+        String legacyMoneyFormat = cfg.getString("settings.money.lore-format",
+                "&#FFD700Money reward: &#55FF55%money%");
+        rewardLoreMoneyFormat = cfg.getString("settings.reward-lore.money-format", legacyMoneyFormat);
+        rewardLoreClaimFormat = cfg.getString("settings.reward-lore.claim-format", "&#FFAA00 Click to claim!");
+    }
+
     private void loadMoneySettings(FileConfiguration cfg) {
-        String defaultFormat = "&#FFD700Money reward: &#55FF55%money%";
-        moneyLoreFormat = cfg.getString("settings.money.lore-format", defaultFormat);
         moneyPrefix = cfg.getString("settings.money.prefix", "$");
         moneySuffix = cfg.getString("settings.money.suffix", "");
         compactMoney = cfg.getBoolean("settings.money.compact", true);

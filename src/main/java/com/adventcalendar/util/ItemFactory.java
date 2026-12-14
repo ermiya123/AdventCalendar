@@ -11,6 +11,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
@@ -81,13 +82,9 @@ public class ItemFactory {
             }
         }
         String resolvedName = manager.resolve(player, name, reward.day());
-        lore = appendRewardSummary(player, reward, lore);
+        lore = appendRewardSummary(reward, lore);
         if (state == DoorState.AVAILABLE) {
-            lore = withClaimGuidance(lore);
-            if (manager.hasClaimedToday(player)) {
-                lore = withDailyLimitNotice(lore);
-                glint = false;
-            }
+            lore = withClaimGuidance(player, reward.day(), lore);
         }
         List<String> resolvedLore = manager.resolve(player, lore, reward.day());
         return buildItem(material, resolvedName, resolvedLore, glint, reward.attributes(),
@@ -103,25 +100,37 @@ public class ItemFactory {
                 List.of(), "", "", "unconfigured_day_" + day);
     }
 
-    private List<String> appendRewardSummary(Player player, Reward reward, List<String> existingLore) {
+    private List<String> appendRewardSummary(Reward reward, List<String> existingLore) {
         List<String> result = existingLore == null ? new ArrayList<>() : new ArrayList<>(existingLore);
         List<String> summary = new ArrayList<>();
         boolean hasItems = !reward.items().isEmpty() || !reward.slimefunItems().isEmpty();
-        if (hasItems) {
-            summary.add("&#AAAAAA Rewards:");
+        String moneyLine = manager.getMoneyLoreLine(reward.day());
+        boolean hasMoney = moneyLine != null;
+
+        if (hasItems || hasMoney) {
+            String header = manager.getRewardLoreHeader();
+            if (header != null) {
+                summary.add(header);
+            }
             for (ItemDef item : reward.items()) {
                 String name = item.displayName() == null || item.displayName().isBlank()
                         ? humanize(item.material()) : item.displayName();
-                summary.add("&#777777- &#FFFFFF" + item.amount() + "x " + name);
+                String line = manager.formatRewardItemLore(item.amount(), name,
+                        item.material().name(), "vanilla");
+                if (line != null) {
+                    summary.add(line);
+                }
             }
             for (SlimefunItemDef item : reward.slimefunItems()) {
-                summary.add("&#777777- &#FFFFFF" + item.amount() + "x "
-                        + manager.getSlimefunDisplayName(item.id()));
+                String line = manager.formatRewardItemLore(item.amount(),
+                        manager.getSlimefunDisplayName(item.id()), item.id(), "slimefun");
+                if (line != null) {
+                    summary.add(line);
+                }
             }
-        }
-        String moneyLine = manager.getMoneyLoreLine(player, reward.day());
-        if (moneyLine != null && !moneyLine.isBlank()) {
-            summary.add(moneyLine);
+            if (moneyLine != null && !moneyLine.isBlank()) {
+                summary.add(moneyLine);
+            }
         }
         if (summary.isEmpty()) {
             return result;
@@ -153,58 +162,31 @@ public class ItemFactory {
         return name.toString();
     }
 
-    /** Adds the one-reward-per-day instructions even to an older existing config.yml. */
-    private List<String> withClaimGuidance(List<String> lore) {
+    /** Adds the optional, globally configured claim hint to an available door. */
+    private List<String> withClaimGuidance(Player player, int day, List<String> lore) {
         List<String> result = lore == null ? new ArrayList<>() : new ArrayList<>(lore);
-        String claimLine = "&#AAAAAA Claim this door to receive its reward.";
-        String limitLine = "&#FFAA00 Limit: 1 reward can be claimed per day.";
-        boolean hasClaimLine = result.stream().filter(line -> line != null)
-                .map(line -> line.toLowerCase(Locale.ROOT))
-                .anyMatch(line -> line.contains("claim this door to receive its reward"));
-        boolean hasLimitLine = result.stream().filter(line -> line != null)
-                .map(line -> line.toLowerCase(Locale.ROOT))
-                .anyMatch(line -> line.contains("1 reward") && line.contains("per day"));
-
-        int insertAt = result.size();
-        for (int i = 0; i < result.size(); i++) {
-            String line = result.get(i);
-            if (line != null && line.toLowerCase(Locale.ROOT).contains("click to claim")) {
-                insertAt = i;
-                break;
-            }
-        }
-        if (!hasClaimLine) {
-            result.add(insertAt++, claimLine);
-        }
-        if (!hasLimitLine) {
-            result.add(insertAt, limitLine);
-        }
-        return result;
-    }
-
-    /** Shows why other available doors cannot be claimed after today's reward was taken. */
-    private List<String> withDailyLimitNotice(List<String> lore) {
-        List<String> result = new ArrayList<>(lore);
-        boolean alreadyExplained = result.stream().filter(line -> line != null)
-                .map(line -> line.toLowerCase(Locale.ROOT))
-                .anyMatch(line -> line.contains("claimed") && line.contains("today"));
-        if (alreadyExplained) {
+        String claimLine = manager.getRewardLoreClaimLine();
+        if (claimLine == null || claimLine.isBlank()) {
             return result;
         }
 
-        String notice = manager.getMessage("already-claimed-today");
-        if (notice == null || notice.isBlank()) {
-            notice = "&#FF5555 You already claimed a reward today. Come back tomorrow!";
+        String expected = ChatColor.stripColor(manager.resolve(player, claimLine, day));
+        boolean alreadyPresent = result.stream().filter(line -> line != null)
+                .map(line -> ChatColor.stripColor(manager.resolve(player, line, day)))
+                .anyMatch(line -> {
+                    if (line == null) {
+                        return false;
+                    }
+                    String plain = line.trim();
+                    String normalized = plain.toLowerCase(Locale.ROOT);
+                    return (expected != null && plain.equalsIgnoreCase(expected.trim()))
+                            || normalized.contains("click to claim")
+                            || normalized.contains("claim this door to receive its reward");
+                });
+        if (alreadyPresent) {
+            return result;
         }
-        int insertAt = result.size();
-        for (int i = 0; i < result.size(); i++) {
-            String line = result.get(i);
-            if (line != null && line.toLowerCase(Locale.ROOT).contains("click to claim")) {
-                insertAt = i;
-                break;
-            }
-        }
-        result.add(insertAt, notice);
+        result.add(claimLine);
         return result;
     }
 
@@ -235,7 +217,7 @@ public class ItemFactory {
         if (lore != null && !lore.isEmpty()) {
             List<Component> lines = new ArrayList<>(lore.size());
             for (String line : lore) {
-                lines.add(noItalic(line));
+                lines.add(noItalic(isDynamicLoreLine(line) ? "" : line));
             }
             meta.lore(lines);
         }
@@ -246,6 +228,12 @@ public class ItemFactory {
         }
         item.setItemMeta(meta);
         return item;
+    }
+
+    /** Converts a literal Dynamic lore entry to the requested empty lore line. */
+    private boolean isDynamicLoreLine(String text) {
+        String plain = ChatColor.stripColor(text);
+        return plain != null && plain.trim().equalsIgnoreCase("Dynamic");
     }
 
     /** Deserializes legacy text and forces non-italic (item names/lore are italic by default). */
